@@ -1,0 +1,495 @@
+#include <cstddef>
+#include <cstdio>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include "device_client.hpp"
+#endif
+
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+
+#include "device_status.hpp"
+#include "gd_driver_protocol.h"
+#include "gd_validate.h"
+#include "protocol.hpp"
+#include "sim_math.hpp"
+#include "simulation.hpp"
+#include "telemetry_codec.hpp"
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+
+void check(bool condition, const char* expression, int line) {
+    ++g_checks;
+    if (!condition) {
+        ++g_failures;
+        std::fprintf(stderr, "FAIL line %d: %s\n", line, expression);
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+void test_telemetry_header() {
+    gd_telemetry_header header{};
+    header.magic = GD_TELEMETRY_MAGIC;
+    header.version_major = GD_TELEMETRY_VERSION_MAJOR;
+    header.message_type = GD_TELEMETRY_SNAPSHOT;
+    header.payload_bytes = 0;
+    CHECK(gd::is_compatible_header(header));
+
+    header.payload_bytes = GD_TELEMETRY_MAX_MESSAGE_BYTES;
+    CHECK(!gd::is_compatible_header(header));
+
+    header.payload_bytes = 0;
+    ++header.version_major;
+    CHECK(!gd::is_compatible_header(header));
+}
+
+void test_query_info() {
+    constexpr size_t response = sizeof(gd_driver_info_response);
+    CHECK(gd_check_query_info(0, response) == GD_CHECK_OK);
+    CHECK(gd_check_query_info(0, response + 48) == GD_CHECK_OK);
+    CHECK(gd_check_query_info(0, response - 1) == GD_CHECK_OUTPUT_TOO_SMALL);
+    CHECK(gd_check_query_info(0, 0) == GD_CHECK_OUTPUT_TOO_SMALL);
+    CHECK(gd_check_query_info(1, response) == GD_CHECK_BAD_INPUT_LENGTH);
+
+    gd_driver_info_response info{};
+    info.header.size_bytes = 0xFFFFFFFFu;
+    gd_fill_query_info(&info, 42u, GD_DRIVER_CAP_QUERY_INFO | GD_DRIVER_CAP_ECHO);
+    CHECK(info.header.size_bytes == response);
+    CHECK(info.header.version_major == GD_DRIVER_VERSION_MAJOR);
+    CHECK(info.header.version_minor == GD_DRIVER_VERSION_MINOR);
+    CHECK(info.build_id == 42u);
+    CHECK(info.capabilities == (GD_DRIVER_CAP_QUERY_INFO | GD_DRIVER_CAP_ECHO));
+}
+
+gd_driver_echo_request valid_echo_request(uint64_t nonce) {
+    gd_driver_echo_request request{};
+    request.header.size_bytes = sizeof(request);
+    request.header.version_major = GD_DRIVER_VERSION_MAJOR;
+    request.header.version_minor = GD_DRIVER_VERSION_MINOR;
+    request.nonce = nonce;
+    return request;
+}
+
+void test_echo() {
+    constexpr size_t in = sizeof(gd_driver_echo_request);
+    constexpr size_t out = sizeof(gd_driver_echo_response);
+    CHECK(gd_check_echo_lengths(in, out) == GD_CHECK_OK);
+    CHECK(gd_check_echo_lengths(in, out + 8) == GD_CHECK_OK);
+    CHECK(gd_check_echo_lengths(in - 1, out) == GD_CHECK_BAD_INPUT_LENGTH);
+    CHECK(gd_check_echo_lengths(in + 1, out) == GD_CHECK_BAD_INPUT_LENGTH);
+    CHECK(gd_check_echo_lengths(0, out) == GD_CHECK_BAD_INPUT_LENGTH);
+    CHECK(gd_check_echo_lengths(in, out - 1) == GD_CHECK_OUTPUT_TOO_SMALL);
+
+    gd_driver_echo_request request = valid_echo_request(1);
+    CHECK(gd_check_echo_request(&request) == GD_CHECK_OK);
+
+    request.header.version_minor = 7;  // minor versions are accepted
+    CHECK(gd_check_echo_request(&request) == GD_CHECK_OK);
+
+    request = valid_echo_request(1);
+    request.header.size_bytes = sizeof(gd_driver_header);
+    CHECK(gd_check_echo_request(&request) == GD_CHECK_BAD_HEADER_SIZE);
+
+    request = valid_echo_request(1);
+    request.header.version_major = GD_DRIVER_VERSION_MAJOR + 1;
+    CHECK(gd_check_echo_request(&request) == GD_CHECK_VERSION_MISMATCH);
+
+    for (uint64_t nonce : {0ull, 0x0123456789ABCDEFull, 0xFFFFFFFFFFFFFFFFull}) {
+        gd_driver_echo_response response{};
+        response.reserved = 0xDEADBEEFu;
+        response.status = 0xDEADBEEFu;
+        gd_fill_echo(&response, nonce);
+        CHECK(response.header.size_bytes == out);
+        CHECK(response.header.version_major == GD_DRIVER_VERSION_MAJOR);
+        CHECK(response.nonce == nonce);
+        CHECK(response.status == GD_DRIVER_ECHO_STATUS_OK);
+        CHECK(response.reserved == 0u);
+    }
+}
+
+bool contains(const std::vector<std::string>& lines, const std::string& text) {
+    for (const auto& line : lines) {
+        if (line.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
+gd_driver_info_response compatible_info() {
+    gd_driver_info_response info{};
+    gd_fill_query_info(&info, 20261129u, GD_DRIVER_CAP_QUERY_INFO | GD_DRIVER_CAP_ECHO);
+    return info;
+}
+
+void test_device_status() {
+    using gd::DriverState;
+    namespace err = gd::win32_error;
+
+    CHECK(gd::classify_open_error(err::file_not_found) == DriverState::absent);
+    CHECK(gd::classify_open_error(err::path_not_found) == DriverState::absent);
+    CHECK(gd::classify_open_error(err::access_denied) == DriverState::access_denied);
+    CHECK(gd::classify_open_error(err::invalid_parameter) == DriverState::error);
+    CHECK(gd::classify_open_error(err::success) == DriverState::error);
+
+    gd_driver_info_response info = compatible_info();
+    CHECK(gd::is_compatible(info));
+    info.header.version_minor = 9;  // newer minor is still compatible
+    CHECK(gd::is_compatible(info));
+    info = compatible_info();
+    info.header.version_major = GD_DRIVER_VERSION_MAJOR + 1;
+    CHECK(!gd::is_compatible(info));
+    info = compatible_info();
+    info.header.size_bytes = 8;
+    CHECK(!gd::is_compatible(info));
+    info = compatible_info();
+    info.capabilities = GD_DRIVER_CAP_ECHO;  // QUERY_INFO capability is mandatory
+    CHECK(!gd::is_compatible(info));
+
+    CHECK(gd::describe_capabilities(0) == "none");
+    CHECK(gd::describe_capabilities(GD_DRIVER_CAP_QUERY_INFO | GD_DRIVER_CAP_ECHO) == "QUERY_INFO, ECHO");
+    CHECK(gd::describe_capabilities(GD_DRIVER_CAP_ECHO | 0x100u) == "ECHO, 0x00000100");
+
+    CHECK(std::string(gd::to_string(DriverState::access_denied)) == "access denied");
+
+    gd::DriverDiagnostics d;
+    std::vector<std::string> lines = gd::describe(d);
+    CHECK(lines.size() == 1 && lines[0] == "Driver: checking...");
+
+    d.state = DriverState::connected;
+    d.info = compatible_info();
+    d.echo_ok = true;
+    d.round_trip_ms = 0.25;
+    d.probe_count = 7;
+    lines = gd::describe(d);
+    CHECK(contains(lines, "Driver: connected"));
+    CHECK(contains(lines, "Protocol: 1.0   Build: 20261129"));
+    CHECK(contains(lines, "Capabilities: QUERY_INFO, ECHO"));
+    CHECK(contains(lines, "Echo: OK (0.250 ms round trip)"));
+    CHECK(contains(lines, "Probes: 7"));
+
+    d.echo_ok = false;
+    CHECK(contains(gd::describe(d), "Echo: not supported"));
+
+    d = {};
+    d.state = DriverState::absent;
+    d.probe_count = 3;
+    lines = gd::describe(d);
+    CHECK(contains(lines, "Driver: not loaded"));
+    CHECK(contains(lines, "works without it"));
+    CHECK(contains(lines, "Probes: 3"));
+
+    d.state = DriverState::access_denied;
+    CHECK(contains(gd::describe(d), "Run the viewer as administrator"));
+
+    d.state = DriverState::incompatible;
+    d.info = compatible_info();
+    d.info.header.version_major = 2;
+    d.info.header.version_minor = 1;
+    CHECK(contains(gd::describe(d), "incompatible protocol 2.1 (expected 1.x)"));
+
+    d.state = DriverState::error;
+    d.last_error = err::invalid_data;
+    CHECK(contains(gd::describe(d), "Win32 error 13"));
+}
+
+// ------------------------------------------------------------ Phase 5
+
+bool near_equal(float a, float b, float tolerance = 1e-4f) { return std::fabs(a - b) <= tolerance; }
+
+void test_math() {
+    using namespace gd::math;
+    const Vec3 eye{0.0f, 0.0f, -10.0f};
+    const Mat4 view = look_to_lh(eye, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f});
+    const Mat4 projection = perspective_fov_lh(1.5707963f, 16.0f / 9.0f, 1.0f, 100.0f);
+    const Mat4 view_projection = multiply(view, projection);
+
+    // A point straight ahead projects to the centre.
+    Vec4 clip = transform_point({0.0f, 0.0f, 0.0f}, view_projection);
+    CHECK(clip.w > 0.0f && near_equal(clip.x / clip.w, 0.0f) && near_equal(clip.y / clip.w, 0.0f));
+
+    // Near plane maps to depth 0, far plane to depth 1.
+    clip = transform_point({0.0f, 0.0f, -9.0f}, view_projection);
+    CHECK(near_equal(clip.z / clip.w, 0.0f));
+    clip = transform_point({0.0f, 0.0f, 90.0f}, view_projection);
+    CHECK(near_equal(clip.z / clip.w, 1.0f));
+
+    // +X is right and +Y is up on screen (positive NDC); behind the eye has w <= 0.
+    clip = transform_point({1.0f, 1.0f, 0.0f}, view_projection);
+    CHECK(clip.x / clip.w > 0.0f && clip.y / clip.w > 0.0f);
+    clip = transform_point({0.0f, 0.0f, -20.0f}, view_projection);
+    CHECK(clip.w < 0.0f);
+
+    // With a 90 degree vertical FOV, a point at 45 degrees up lands on the top edge.
+    clip = transform_point({0.0f, 10.0f, 0.0f}, view_projection);
+    CHECK(near_equal(clip.y / clip.w, 1.0f));
+
+    CHECK(multiply(identity(), view) == view);
+    const Vec3 f = forward_from_yaw_pitch(0.0f, 0.0f);
+    CHECK(near_equal(f.x, 0.0f) && near_equal(f.y, 0.0f) && near_equal(f.z, 1.0f));
+}
+
+std::vector<std::uint8_t> encoded_sim_snapshot(std::uint32_t entities = 4, std::uint64_t sequence = 9) {
+    gd::sim::Config config;
+    config.entity_count = entities;
+    gd::sim::Simulation sim(config);
+    for (int i = 0; i < 30; ++i) sim.step();
+    std::vector<std::uint8_t> bytes;
+    gd::telemetry::encode_snapshot(sim.snapshot(sequence), bytes);
+    return bytes;
+}
+
+template <typename T>
+std::vector<std::uint8_t> with_field(std::vector<std::uint8_t> bytes, std::size_t offset, T value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(T));
+    return bytes;
+}
+
+constexpr std::size_t kHdr = sizeof(gd_telemetry_header);
+constexpr std::size_t kFix = kHdr;  // snapshot fixed part follows the header
+constexpr std::size_t entity_offset(std::size_t index) {
+    return kHdr + sizeof(gd_telemetry_snapshot) + index * sizeof(gd_telemetry_entity);
+}
+
+gd::telemetry::DecodeError decode(const std::vector<std::uint8_t>& bytes, std::uint32_t max = 256) {
+    gd::telemetry::Snapshot out;
+    return gd::telemetry::decode_snapshot(bytes, max, out);
+}
+
+void test_codec() {
+    using gd::telemetry::DecodeError;
+    namespace t = gd::telemetry;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    // Round trip.
+    gd::sim::Simulation sim(gd::sim::Config{});
+    for (int i = 0; i < 10; ++i) sim.step();
+    const t::Snapshot original = sim.snapshot(42);
+    std::vector<std::uint8_t> bytes;
+    t::encode_snapshot(original, bytes);
+    CHECK(bytes.size() == kHdr + sizeof(gd_telemetry_snapshot) + 64 * sizeof(gd_telemetry_entity));
+    t::Snapshot decoded;
+    CHECK(t::decode_snapshot(bytes, 256, decoded) == DecodeError::ok);
+    CHECK(decoded.sequence == 42 && decoded.ticks == 10);
+    CHECK(decoded.entities.size() == 64);
+    CHECK(decoded.view == original.view && decoded.projection == original.projection);
+    CHECK(decoded.entities[5].name == original.entities[5].name);
+    CHECK(decoded.entities[5].center == original.entities[5].center);
+    std::vector<std::uint8_t> again;
+    t::encode_snapshot(decoded, again);
+    CHECK(again == bytes);
+
+    // A full 256-entity snapshot fits the message limit and decodes.
+    CHECK(decode(encoded_sim_snapshot(256)) == DecodeError::ok);
+    CHECK(decode(encoded_sim_snapshot(0)) == DecodeError::ok);
+
+    // Hello round trip and type checks.
+    std::vector<std::uint8_t> hello_bytes;
+    t::encode_hello(GD_TELEMETRY_HELLO, 0, t::Hello{128, 0}, hello_bytes);
+    gd_telemetry_header header{};
+    t::Hello hello;
+    CHECK(t::decode_hello(hello_bytes, GD_TELEMETRY_HELLO, header, hello) == DecodeError::ok && hello.max_entities == 128);
+    CHECK(t::decode_hello(hello_bytes, GD_TELEMETRY_HELLO_ACK, header, hello) == DecodeError::bad_type);
+    CHECK(decode(hello_bytes) == DecodeError::bad_type);
+    t::encode_hello(GD_TELEMETRY_HELLO, 0, t::Hello{128, 0}, hello_bytes, 2);
+    CHECK(t::decode_hello(hello_bytes, GD_TELEMETRY_HELLO, header, hello) == DecodeError::version_mismatch);
+    CHECK(header.version_major == 2);  // header still reported for the error message
+
+    // Malformed frames.
+    const std::vector<std::uint8_t> good = encoded_sim_snapshot(4);
+    CHECK(decode(good) == DecodeError::ok);
+    CHECK(decode(std::vector<std::uint8_t>(good.begin(), good.begin() + 20)) == DecodeError::truncated);
+    CHECK(decode(std::vector<std::uint8_t>(good.begin(), good.end() - 1)) == DecodeError::truncated);
+    std::vector<std::uint8_t> longer = good;
+    longer.push_back(0);
+    CHECK(decode(longer) == DecodeError::bad_length);
+    CHECK(decode(std::vector<std::uint8_t>(GD_TELEMETRY_MAX_MESSAGE_BYTES + 1, 0)) == DecodeError::too_large);
+    CHECK(decode(with_field(good, offsetof(gd_telemetry_header, magic), 0x12345678u)) == DecodeError::bad_magic);
+    CHECK(decode(with_field(good, offsetof(gd_telemetry_header, version_major), std::uint16_t{2})) ==
+          DecodeError::version_mismatch);
+    CHECK(decode(with_field(good, offsetof(gd_telemetry_header, version_minor), std::uint16_t{9})) == DecodeError::ok);
+    CHECK(decode(with_field(good, offsetof(gd_telemetry_header, message_type), 7u)) == DecodeError::bad_type);
+    CHECK(decode(with_field(good, offsetof(gd_telemetry_header, payload_bytes), 1000000u)) == DecodeError::truncated);
+
+    // Entity count must match the payload and respect the negotiated limit.
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, entity_count), 5u)) == DecodeError::bad_length);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, entity_count), 300u)) ==
+          DecodeError::too_many_entities);
+    CHECK(decode(good, 3) == DecodeError::too_many_entities);
+    CHECK(decode(good, 4) == DecodeError::ok);
+
+    // Snapshot field validation.
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, reserved), 1u)) == DecodeError::bad_reserved);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, viewport_width), 0u)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, viewport_height), 20000u)) ==
+          DecodeError::bad_value);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, camera_position), nan)) ==
+          DecodeError::non_finite);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, view) + 4 * 5, inf)) ==
+          DecodeError::non_finite);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, fov_y), 0.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, fov_y), 3.5f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, near_z), -1.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, kFix + offsetof(gd_telemetry_snapshot, far_z), 0.05f)) == DecodeError::bad_value);
+
+    // Entity field validation (entity index 2).
+    const std::size_t e = entity_offset(2);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, reserved), 1u)) == DecodeError::bad_reserved);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, name_bytes), std::uint16_t{33})) ==
+          DecodeError::bad_name);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, name), std::uint8_t{0x01})) == DecodeError::bad_name);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, name), std::uint8_t{0xC3})) == DecodeError::bad_name);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, health), nan)) == DecodeError::non_finite);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, velocity) + 8, -inf)) == DecodeError::non_finite);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, health), 150.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, health), -1.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, max_health), 0.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, dimensions) + 4, 0.0f)) == DecodeError::bad_value);
+    CHECK(decode(with_field(good, e + offsetof(gd_telemetry_entity, id), 1u)) == DecodeError::duplicate_id);
+
+    // UTF-8 name rules.
+    const auto utf8 = [](const char* text) { return t::is_valid_utf8_name(std::span<const char>(text, std::strlen(text))); };
+    CHECK(utf8("Red-001"));
+    CHECK(utf8("Z\xC3\xBCrich"));            // two-byte sequence
+    CHECK(utf8("\xE2\x82\xAC"));             // euro sign
+    CHECK(!utf8("\xC0\xAF"));                // overlong
+    CHECK(!utf8("\xED\xA0\x80"));            // surrogate
+    CHECK(!utf8("\xF4\x90\x80\x80"));        // above U+10FFFF
+    CHECK(!utf8("a\x7F"));                   // DEL
+    CHECK(!utf8("\xC2\x85"));                // C1 control
+    CHECK(!utf8("\xE2\x82"));                // truncated sequence
+
+    // Long names are truncated on a UTF-8 boundary when encoding.
+    t::Snapshot named = original;
+    named.entities.resize(1);
+    named.entities[0].name = std::string(31, 'x') + "\xC3\xBC";  // 33 bytes; the 2-byte char would straddle
+    t::encode_snapshot(named, bytes);
+    CHECK(t::decode_snapshot(bytes, 256, decoded) == DecodeError::ok && decoded.entities[0].name == std::string(31, 'x'));
+}
+
+void test_simulation() {
+    gd::sim::Config config;
+    config.seed = 7;
+    gd::sim::Simulation a(config), b(config);
+    for (int i = 0; i < 600; ++i) {
+        a.step();
+        b.step();
+    }
+    CHECK(a.ticks() == 600);
+    CHECK(a.checksum() == b.checksum());  // determinism
+
+    std::vector<std::uint8_t> bytes_a, bytes_b;
+    gd::telemetry::encode_snapshot(a.snapshot(1), bytes_a);
+    gd::telemetry::encode_snapshot(b.snapshot(1), bytes_b);
+    CHECK(bytes_a == bytes_b);
+
+    config.seed = 8;
+    gd::sim::Simulation c(config);
+    for (int i = 0; i < 600; ++i) c.step();
+    CHECK(c.checksum() != a.checksum());
+
+    // Long run: everything stays in the arena, health in range, snapshots valid.
+    bool in_bounds = true, health_ok = true, decodes = true;
+    for (int i = 0; i < 60 * 120; ++i) {
+        a.step();
+        if (i % 600 == 0) {
+            gd::telemetry::encode_snapshot(a.snapshot(static_cast<std::uint64_t>(i)), bytes_a);
+            gd::telemetry::Snapshot out;
+            decodes = decodes && gd::telemetry::decode_snapshot(bytes_a, 256, out) == gd::telemetry::DecodeError::ok;
+        }
+    }
+    for (const auto& e : a.entities()) {
+        const float half = a.config().arena_half_extent;
+        in_bounds = in_bounds && std::fabs(e.center.x) <= half && std::fabs(e.center.z) <= half;
+        health_ok = health_ok && e.health >= 0.0f && e.health <= e.max_health;
+    }
+    CHECK(in_bounds);
+    CHECK(health_ok);
+    CHECK(decodes);
+
+    // Entity count is clamped to the protocol maximum; ids are 1..N.
+    config.entity_count = 1000;
+    gd::sim::Simulation big(config);
+    CHECK(big.entities().size() == GD_TELEMETRY_MAX_ENTITIES);
+    CHECK(big.entities().front().id == 1 && big.entities().back().id == GD_TELEMETRY_MAX_ENTITIES);
+
+    // The camera looks at the arena centre: it projects to the middle of the viewport.
+    const gd::telemetry::Snapshot s = a.snapshot(0);
+    const gd::math::Vec4 clip = gd::math::transform_point({0.0f, 0.0f, 0.0f}, gd::math::multiply(s.view, s.projection));
+    CHECK(clip.w > 0.0f && near_equal(clip.x / clip.w, 0.0f, 1e-3f) && near_equal(clip.y / clip.w, 0.0f, 1e-3f));
+}
+
+#if defined(_WIN32)
+bool handle_is_open(HANDLE handle) {
+    DWORD flags = 0;
+    return GetHandleInformation(handle, &flags) != FALSE;
+}
+
+void test_unique_handle() {
+    HANDLE raw = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(raw != nullptr);
+    {
+        gd::UniqueHandle owner(raw);
+        CHECK(owner.valid() && handle_is_open(raw));
+
+        gd::UniqueHandle moved(std::move(owner));
+        CHECK(!owner.valid());
+        CHECK(moved.get() == raw && handle_is_open(raw));
+
+        gd::UniqueHandle assigned;
+        assigned = std::move(moved);
+        CHECK(!moved.valid() && assigned.get() == raw);
+    }
+    CHECK(!handle_is_open(raw));  // closed exactly once by the last owner
+
+    HANDLE second = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    gd::UniqueHandle owner(second);
+    owner.reset();
+    CHECK(!owner.valid() && !handle_is_open(second));
+
+    gd::UniqueHandle empty;
+    CHECK(!empty.valid());
+    empty.reset();  // resetting an empty handle is a no-op
+    CHECK(!empty.valid());
+
+    gd::DeviceClient client;
+    CHECK(!client.is_open());
+    gd_driver_info_response info{};
+    CHECK(client.query_info(info) == gd::win32_error::invalid_handle);  // unopened client fails cleanly
+}
+#endif
+
+}  // namespace
+
+int main() {
+    test_telemetry_header();
+    test_query_info();
+    test_echo();
+    test_device_status();
+    test_math();
+    test_codec();
+    test_simulation();
+#if defined(_WIN32)
+    test_unique_handle();
+#endif
+
+    if (g_failures != 0) {
+        std::fprintf(stderr, "CommonTests: %d of %d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    std::printf("CommonTests: %d checks passed\n", g_checks);
+    return 0;
+}

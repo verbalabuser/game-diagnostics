@@ -1,0 +1,10 @@
+# Normalize text to LF in the repository.
+* text=auto
+
+# Shell scripts must stay LF for bash on Linux/WSL.
+*.sh text eol=lf
+
+# Visual Studio and PowerShell files are Windows-native.
+*.sln text eol=crlf
+*.vcxproj text eol=crlf
+*.ps1 text eol=crlf

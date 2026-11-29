@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{4F970F22-B1DD-4FD4-8EAB-459B038E8001}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>GdCommon</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup><OutDir>$(MSBuildProjectDirectory)\..\..\build\$(Configuration)\</OutDir><IntDir>$(MSBuildProjectDirectory)\..\..\build\obj\$(ProjectName)\$(Configuration)\</IntDir></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard><ConformanceMode>true</ConformanceMode>
+      <WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <!-- Static CRT across all user-mode targets: the test VM has no Visual Studio runtime. -->
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'"><ClCompile><RuntimeLibrary>MultiThreaded</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="protocol.cpp" /><ClCompile Include="device_status.cpp" /><ClCompile Include="device_client.cpp" />
+    <ClCompile Include="telemetry_codec.cpp" /><ClCompile Include="simulation.cpp" />
+    <ClCompile Include="telemetry_pipe.cpp" /><ClCompile Include="telemetry_monitor.cpp" />
+    <ClInclude Include="protocol.hpp" /><ClInclude Include="device_status.hpp" /><ClInclude Include="device_client.hpp" />
+    <ClInclude Include="telemetry_codec.hpp" /><ClInclude Include="sim_math.hpp" /><ClInclude Include="simulation.hpp" />
+    <ClInclude Include="telemetry_pipe.hpp" /><ClInclude Include="telemetry_monitor.hpp" />
+    <ClInclude Include="..\..\include\gd_telemetry_protocol.h" /><ClInclude Include="..\..\include\gd_driver_protocol.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
