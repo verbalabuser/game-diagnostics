@@ -4,6 +4,9 @@
 //   DriverSmoke.exe --cycles N       repeat open/query/echo/close N times (default 1)
 //   DriverSmoke.exe --expect-absent  driver not loaded: open must fail with ERROR_FILE_NOT_FOUND
 //   DriverSmoke.exe --expect-denied  standard user: open must fail with ERROR_ACCESS_DENIED
+//   DriverSmoke.exe --stress S [--threads N]
+//                                    N threads (default 8) of randomized valid/invalid IOCTLs
+//                                    for S seconds with open/close churn (Phase 9)
 //
 // Exit code 0 means every check passed.
 
@@ -12,12 +15,16 @@
 #include <windows.h>
 #include <winioctl.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <initializer_list>
+#include <thread>
+#include <vector>
 
 #include "device_client.hpp"
 #include "device_status.hpp"
@@ -203,10 +210,112 @@ void run_expect_open_error(DWORD expected, gd::DriverState expected_state, const
     probe_check(expected_state, probe_what);
 }
 
+// ------------------------------------------------------------ stress (Phase 9)
+
+// One randomized request; returns true when the driver's answer matches the
+// documented contract for that request.
+bool stress_one(HANDLE device, std::uint64_t& rng) {
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    gd_driver_info_response info{};
+    gd_driver_echo_response response{};
+    unsigned char byte = 0;
+    switch (rng % 8) {
+    case 0: {
+        const IoResult r = ioctl(device, GD_IOCTL_QUERY_INFO, nullptr, 0, &info, sizeof(info));
+        return r.ok && r.bytes == sizeof(info) && info.header.version_major == GD_DRIVER_VERSION_MAJOR;
+    }
+    case 1: {
+        gd_driver_echo_request request = echo_request(rng);
+        const IoResult r = ioctl(device, GD_IOCTL_ECHO, &request, sizeof(request), &response, sizeof(response));
+        return r.ok && r.bytes == sizeof(response) && response.nonce == rng && response.status == 0;
+    }
+    case 2: {
+        gd_driver_echo_request request = echo_request(rng);
+        request.header.version_major = GD_DRIVER_VERSION_MAJOR + 1;
+        const IoResult r = ioctl(device, GD_IOCTL_ECHO, &request, sizeof(request), &response, sizeof(response));
+        return !r.ok && r.error == ERROR_REVISION_MISMATCH;
+    }
+    case 3: {
+        gd_driver_echo_request request = echo_request(rng);
+        const DWORD length = static_cast<DWORD>(rng % sizeof(request));  // 0..15 bytes
+        const IoResult r = ioctl(device, GD_IOCTL_ECHO, &request, length, &response, sizeof(response));
+        return !r.ok && r.error == ERROR_INVALID_PARAMETER;
+    }
+    case 4: {
+        const DWORD length = static_cast<DWORD>(rng % sizeof(info));  // 0..15 bytes
+        const IoResult r = ioctl(device, GD_IOCTL_QUERY_INFO, nullptr, 0, &info, length);
+        return !r.ok && r.error == ERROR_INSUFFICIENT_BUFFER;
+    }
+    case 5: {
+        const IoResult r = ioctl(device, kUnknownIoctl, nullptr, 0, &info, sizeof(info));
+        return !r.ok && r.error == ERROR_INVALID_FUNCTION;
+    }
+    case 6: {
+        alignas(8) unsigned char shared[sizeof(gd_driver_echo_response)] = {};
+        gd_driver_echo_request request = echo_request(rng);
+        std::memcpy(shared, &request, sizeof(request));
+        const IoResult r = ioctl(device, GD_IOCTL_ECHO, shared, sizeof(request), shared, sizeof(shared));
+        gd_driver_echo_response out{};
+        std::memcpy(&out, shared, sizeof(out));
+        return r.ok && out.nonce == rng;
+    }
+    default: {
+        const IoResult r = ioctl(device, GD_IOCTL_QUERY_INFO, &byte, 1, &info, sizeof(info));
+        return !r.ok && r.error == ERROR_INVALID_PARAMETER;
+    }
+    }
+}
+
+// `threads` workers issue randomized valid and invalid requests for
+// `seconds`, reopening their handle every 64 requests (open/close churn).
+void run_stress(int seconds, int threads) {
+    std::atomic<std::uint64_t> requests{0}, mismatches{0}, opens{0}, open_failures{0};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    std::vector<std::thread> workers;
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t] {
+            std::uint64_t rng = 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(t + 1);
+            while (std::chrono::steady_clock::now() < deadline) {
+                Handle device = open_device(GENERIC_READ);
+                ++opens;
+                if (!device.valid()) {
+                    ++open_failures;
+                    Sleep(10);
+                    continue;
+                }
+                for (int i = 0; i < 64; ++i) {
+                    if (!stress_one(device.get(), rng)) {
+                        if (mismatches.fetch_add(1) < 10) {
+                            std::fprintf(stderr, "stress mismatch: thread %d op %llu\n", t,
+                                         static_cast<unsigned long long>(rng % 8));
+                        }
+                    }
+                    ++requests;
+                }
+            }
+        });
+    }
+    for (std::thread& worker : workers) worker.join();
+
+    std::printf("stress: %d threads, %d s, %llu requests (%.0f/s), %llu opens, %llu open failures, %llu mismatches\n",
+                threads, seconds, static_cast<unsigned long long>(requests.load()),
+                static_cast<double>(requests.load()) / seconds, static_cast<unsigned long long>(opens.load()),
+                static_cast<unsigned long long>(open_failures.load()),
+                static_cast<unsigned long long>(mismatches.load()));
+    check(requests.load() > 0, "stress issued requests");
+    check(open_failures.load() == 0, "stress: every open succeeded", static_cast<DWORD>(open_failures.load()));
+    check(mismatches.load() == 0, "stress: every reply matched the contract", static_cast<DWORD>(mismatches.load()));
+    probe_check(gd::DriverState::connected, "DeviceClient probe after stress reports connected");
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
     int cycles = 1;
+    int stress_seconds = 0;
+    int stress_threads = 8;
     enum class Mode { present, absent, denied } mode = Mode::present;
 
     for (int i = 1; i < argc; ++i) {
@@ -220,15 +329,33 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "--cycles must be 1..100000\n");
                 return 2;
             }
+        } else if (std::wcscmp(argv[i], L"--stress") == 0 && i + 1 < argc) {
+            stress_seconds = static_cast<int>(std::wcstol(argv[++i], nullptr, 10));
+            if (stress_seconds < 1 || stress_seconds > 86400) {
+                std::fprintf(stderr, "--stress must be 1..86400 seconds\n");
+                return 2;
+            }
+        } else if (std::wcscmp(argv[i], L"--threads") == 0 && i + 1 < argc) {
+            stress_threads = static_cast<int>(std::wcstol(argv[++i], nullptr, 10));
+            if (stress_threads < 1 || stress_threads > 64) {
+                std::fprintf(stderr, "--threads must be 1..64\n");
+                return 2;
+            }
         } else {
-            std::fprintf(stderr, "usage: DriverSmoke [--cycles N] [--expect-absent | --expect-denied]\n");
+            std::fprintf(stderr,
+                         "usage: DriverSmoke [--cycles N] [--expect-absent | --expect-denied]\n"
+                         "       DriverSmoke --stress SECONDS [--threads N]\n");
             return 2;
         }
     }
 
     switch (mode) {
     case Mode::present:
-        run_present(cycles);
+        if (stress_seconds > 0) {
+            run_stress(stress_seconds, stress_threads);
+        } else {
+            run_present(cycles);
+        }
         break;
     case Mode::absent:
         run_expect_open_error(ERROR_FILE_NOT_FOUND, gd::DriverState::absent,

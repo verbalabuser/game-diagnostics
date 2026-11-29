@@ -13,11 +13,12 @@
     .\scripts\install-test-driver.ps1 -Action Install -Configuration Debug
     .\scripts\install-test-driver.ps1 -Action Cycle -Count 25
     .\scripts\install-test-driver.ps1 -Action Remove
+    .\scripts\install-test-driver.ps1 -Action WdfVerifierOn
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'Start', 'Stop', 'Remove', 'Status', 'Cycle')]
+    [ValidateSet('Install', 'Start', 'Stop', 'Remove', 'Status', 'Cycle', 'WdfVerifierOn', 'WdfVerifierOff')]
     [string]$Action,
 
     [ValidateSet('Debug', 'Release')]
@@ -96,6 +97,25 @@ function Remove-GdDriver {
     Write-Host "$ServiceName removed."
 }
 
+# KMDF's own verifier (separate from Driver Verifier): checks framework usage
+# such as request completion, object lifetime, and IRQL rules. Read when the
+# driver loads, so stop/start the driver after changing it.
+function Set-WdfVerifier {
+    param([bool]$Enabled)
+    if (-not (Get-GdService)) { throw "Service '$ServiceName' is not installed." }
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters\Wdf"
+    if ($Enabled) {
+        New-Item -Path $key -Force | Out-Null
+        foreach ($name in 'VerifierOn', 'VerifyOn', 'VerboseOn') {
+            New-ItemProperty -Path $key -Name $name -PropertyType DWord -Value 1 -Force | Out-Null
+        }
+        Write-Host "KMDF verifier enabled for $ServiceName (takes effect at the next driver start)."
+    } else {
+        if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
+        Write-Host "KMDF verifier disabled for $ServiceName (takes effect at the next driver start)."
+    }
+}
+
 function Invoke-Smoke {
     param([string[]]$Arguments = @())
     if (-not (Test-Path $SmokePath)) { throw "DriverSmoke not found: $SmokePath" }
@@ -111,6 +131,8 @@ switch ($Action) {
     'Stop'    { Stop-GdDriver }
     'Remove'  { Remove-GdDriver }
     'Status'  { & sc.exe query $ServiceName }
+    'WdfVerifierOn'  { Set-WdfVerifier $true }
+    'WdfVerifierOff' { Set-WdfVerifier $false }
     'Cycle' {
         if (-not (Get-GdService)) { Install-GdDriver }
         for ($i = 1; $i -le $Count; $i++) {

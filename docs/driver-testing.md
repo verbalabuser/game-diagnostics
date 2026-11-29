@@ -1,43 +1,12 @@
-# Driver testing in the VM (Phase 3 gate)
+# Driver testing in the VM
 
 `GdDiag.sys` is only loaded inside a disposable Windows 11 x64 VM with test
 signing enabled. Never enable test signing or load the driver on the
 development host: it lowers the host's driver-signing protection, and some
 software on the host may refuse to run while test signing is on.
 
-## One-time VM setup
-
-1. Create a Windows 11 x64 VM (Hyper-V, VMware, or VirtualBox) and take a
-   clean checkpoint.
-   Hyper-V reference VM used for this project: `GdDiag-TestVM`, Generation 2,
-   4 vCPU, 8 GB static RAM, 64 GB VHDX, vTPM, Default Switch, Guest Service
-   Interface enabled, checkpoint `01-fresh-install` taken right after setup.
-2. With the VM off, disable Secure Boot (host, elevated:
-   `Set-VMFirmware -VMName GdDiag-TestVM -EnableSecureBoot Off`). Test signing
-   cannot be enabled while Secure Boot is on.
-3. On the host, pack the build output, scripts, and the driver's public test
-   certificate (taken from `GdDiag.sys`'s own signature):
-
-   ```powershell
-   .\scripts\new-vm-bundle.ps1
-   ```
-
-   Copy `build\vm-bundle.zip` into the VM (host, elevated, VM running):
-   `Copy-VMFile -Name GdDiag-TestVM -SourcePath .\build\vm-bundle.zip -DestinationPath C:\GdDiagLab\vm-bundle.zip -FileSource Host -CreateFullPath -Force`.
-   `DriverSmoke.exe` links the C runtime statically, so no Visual Studio
-   runtime is needed in the VM.
-4. In the VM, extract it to `C:\GdDiagLab` and, from an elevated PowerShell:
-
-   ```powershell
-   Set-ExecutionPolicy -Scope Process Bypass
-   C:\GdDiagLab\scripts\setup-test-vm.ps1
-   ```
-
-   It trusts the test certificate (LocalMachine Root and Trusted Publishers)
-   and runs `bcdedit /set testsigning on`. Reboot; the desktop shows a
-   "Test Mode" watermark. Take a checkpoint (for example `02-test-mode`).
-   Rebuilding changes the binaries but not the certificate, so later bundles
-   only need to be copied and extracted again.
+Set up the VM once with [vm-setup.md](vm-setup.md). For crashes and live
+debugging see [debugging.md](debugging.md).
 
 ## Gate procedure
 
@@ -83,6 +52,29 @@ With the driver running:
 3. Start `Viewer.exe` as a standard user (`runas /user:gdtest ...`). The panel
    shows an amber dot and "Driver: access denied".
 
+## Phase 9: final stress run under both verifiers
+
+Driver Verifier (standard flags) checks the driver from the kernel's side;
+the KMDF verifier checks its use of the framework. Both on, then stress:
+
+```powershell
+.\scripts\install-test-driver.ps1 -Action WdfVerifierOn
+verifier /standard /driver GdDiag.sys
+# reboot, then in a new elevated PowerShell at C:\GdDiagLab:
+.\scripts\install-test-driver.ps1 -Action Start
+.\build\Debug\DriverSmoke.exe --stress 300 --threads 8    # 5 minutes
+.\build\Debug\DriverSmoke.exe --cycles 1000
+verifier /query                                           # GdDiag.sys listed, no faults
+.\scripts\install-test-driver.ps1 -Action Stop
+.\scripts\install-test-driver.ps1 -Action Cycle -Count 50
+.\scripts\install-test-driver.ps1 -Action WdfVerifierOff
+verifier /reset
+# reboot
+```
+
+Optionally run `Viewer.exe` elevated during the stress run: it probes once a
+second, adding a second client with its own open/close pattern.
+
 ## What DriverSmoke checks
 
 - `QUERY_INFO` returns exactly 16 bytes, protocol version 1, and both
@@ -100,6 +92,13 @@ With the driver running:
   and checks it reports connected, absent, or access denied accordingly.
   Expected totals: 34 checks for one cycle, 23011 for `--cycles 1000`, and 2
   for `--expect-absent` / `--expect-denied`.
+- `--stress S --threads N`: N threads issue a random mix of eight request
+  kinds (valid `QUERY_INFO`/`ECHO`, shared-buffer `ECHO`, wrong version,
+  short input of every length, short output of every length, unknown code,
+  input on `QUERY_INFO`) for S seconds, reopening their handle every 64
+  requests. Every reply must match the contract; prints request rate, opens,
+  open failures, and mismatches (all must be 0 except the first two), then 4
+  checks.
 
 Record the results, Verifier outcome, and any bug check analysis in
 `PROGRESS.md`. Any crash or Verifier finding blocks the gate.
