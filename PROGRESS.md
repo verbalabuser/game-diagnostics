@@ -204,8 +204,10 @@ E_ACCESSDENIED on this build even when elevated).
 
 - [x] Git repository initialised on `main`; baseline commit for Phases 1-5.
   `.gitattributes` keeps `*.sh` LF and Visual Studio/PowerShell files CRLF.
-- [ ] `scripts/check-portable.sh` under WSL Ubuntu (GCC): WSL and Ubuntu are
-  installed; needs a reboot, the Ubuntu user, and `build-essential`.
+- [x] `scripts/check-portable.sh` under WSL 2 Ubuntu (kernel 6.18, GCC/G++
+  15.2.0, `-Wall -Wextra -Werror -pedantic`), 2026-11-29: Debug and Release
+  pass, exit code 0. CommonTests runs 187 checks there (the 11 Win32 handle
+  checks are Windows-only); the C ABI smoke test passes.
 
 ## Phase 6 work and evidence
 
@@ -236,5 +238,5 @@ E_ACCESSDENIED on this build even when elevated).
 
 ## Immediate next work
 
-Finish the Phase 6 DPI check and the WSL portable check, then begin Phase 7
+Finish the Phase 6 DPI check, then begin Phase 7
 (target selection, FOV, smoothing, and debug drawing on the virtual reticle).

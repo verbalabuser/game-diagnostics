@@ -40,9 +40,10 @@ visual check is open. See [PROGRESS.md](PROGRESS.md) for gates,
    The simulator and visualization remain usable with no driver installed.
 5. Run Driver Verifier and analyze failures in WinDbg inside that VM.
 
-Each phase has a build and test gate in [PROGRESS.md](PROGRESS.md). The Linux
-portable smoke check is `bash scripts/check-portable.sh`; the Windows driver
-and Visual Studio solution still require the Windows build gate.
+Each phase has a build and test gate in [PROGRESS.md](PROGRESS.md). The
+portable check (`bash scripts/check-portable.sh`, Linux or WSL with GCC)
+builds and runs the platform-independent code and tests; the driver,
+SimHost, and viewer need the Windows build.
 
 ## Scope
 
