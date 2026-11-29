@@ -180,5 +180,21 @@ target, angular error, and smoothed reticle path. No OS input is generated.
 - Driver Verifier and WinDbg are used only in the isolated test VM; crashes and
   verifier findings block completion until their root causes are addressed.
 
-No third-party game, undocumented kernel interface, or protection bypass is
-part of the acceptance criteria.
+No undocumented kernel interface or protection bypass is part of the
+acceptance criteria.
+
+## 8. Recorded-demo adapter, first milestone
+
+`src/common/goldsrc_demo` reads the fixed GoldSrc demo header and track
+directory from a seekable file stream. It accepts demo protocol 5 and the
+`cstrike` game directory, validates all string terminators and directory/track
+bounds, caps entries at 1024, and leaves its result unchanged on failure.
+`Cs16DemoInspect` is a small CLI over that parser. Frame payloads stay opaque
+at this stage.
+
+The adapter is separate from the named-pipe codec, scene projection, and
+targeting code. A later replay source can translate decoded demo frames to
+`gd::telemetry::Snapshot` and reuse the existing viewer, annotations, and
+virtual targeting calculations. That work requires a verified recording and
+a documented mapping from GoldSrc coordinates and camera state to the
+viewer's left-handed matrix convention. The driver does not participate.

@@ -63,3 +63,19 @@ SimHost, and viewer need the Windows build.
 ## Scope
 
 The driver will identify itself and respond to a bounded challenge request.
+
+## Counter-Strike 1.6 recorded-demo analysis
+
+The first demo milestone adds `Cs16DemoInspect`, a command-line reader for
+GoldSrc `.dem` metadata. It checks the file header and track directory and
+prints the map, protocol versions, checksum, track descriptions, durations,
+and frame counts. On Windows, build `GameDiagnostics.sln` for x64 and run:
+
+```powershell
+.\build\Release\Cs16DemoInspect.exe "C:\path\to\recorded.dem"
+```
+
+The reader requires a completed Counter-Strike 1.6 recording with a demo
+directory. It does not decode frame/network messages yet, so entity replay in
+Viewer remains a future milestone. The simulator remains the viewer's current
+telemetry source. The driver remains diagnostic-only.

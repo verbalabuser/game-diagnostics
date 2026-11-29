@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include <limits>
 
 #include "device_status.hpp"
+#include "goldsrc_demo.hpp"
 #include "gd_driver_protocol.h"
 #include "gd_validate.h"
 #include "protocol.hpp"
@@ -43,6 +45,71 @@ void check(bool condition, const char* expression, int line) {
 }
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
+
+void put_u32(std::string& bytes, std::size_t offset, std::uint32_t value) {
+    for (std::size_t i = 0; i < 4; ++i) {
+        bytes[offset + i] = static_cast<char>(value >> (8 * i));
+    }
+}
+
+void test_goldsrc_demo_metadata() {
+    // Synthetic, structurally valid CS 1.6 demo. Frame bytes are opaque here.
+    std::string bytes(544 + 16 + 4 + 92, '\0');
+    bytes.replace(0, 6, "HLDEMO");
+    put_u32(bytes, 8, 5);
+    put_u32(bytes, 12, 48);
+    bytes.replace(16, 8, "de_dust2");
+    bytes.replace(276, 7, "cstrike");
+    put_u32(bytes, 536, 12345);
+    put_u32(bytes, 540, 560);
+    put_u32(bytes, 560, 1);
+    put_u32(bytes, 564, 0);
+    bytes.replace(568, 8, "Playback");
+    put_u32(bytes, 564 + 76, 0x41200000);  // 10.0 seconds
+    put_u32(bytes, 564 + 80, 100);
+    put_u32(bytes, 564 + 84, 544);
+    put_u32(bytes, 564 + 88, 16);
+
+    const auto parse = [](const std::string& data, gd::goldsrc::DemoInfo& out) {
+        std::istringstream input(data, std::ios::binary);
+        return gd::goldsrc::read_demo_metadata(input, out);
+    };
+    using gd::goldsrc::DemoError;
+    gd::goldsrc::DemoInfo info;
+    CHECK(parse(bytes, info) == DemoError::ok);
+    CHECK(info.demo_protocol == 5 && info.network_protocol == 48);
+    CHECK(info.map_name == "de_dust2" && info.game_directory == "cstrike");
+    CHECK(info.map_checksum == 12345 && info.tracks.size() == 1);
+    CHECK(info.tracks[0].description == "Playback" && info.tracks[0].frame_count == 100);
+    CHECK(info.tracks[0].duration_seconds == 10.0f);
+    CHECK(info.tracks[0].frame_offset == 544 && info.tracks[0].byte_length == 16);
+
+    const auto original_map = info.map_name;
+    std::string bad = bytes;
+    bad[0] = 'X';
+    CHECK(parse(bad, info) == DemoError::bad_magic);
+    CHECK(info.map_name == original_map);  // failed parse leaves output untouched
+    bad = bytes;
+    put_u32(bad, 8, 6);
+    CHECK(parse(bad, info) == DemoError::unsupported_protocol);
+    bad = bytes;
+    bad.replace(276, 7, "valve  ");
+    CHECK(parse(bad, info) == DemoError::other_game);
+    bad = bytes;
+    put_u32(bad, 540, 0);
+    CHECK(parse(bad, info) == DemoError::incomplete);
+    bad = bytes;
+    put_u32(bad, 540, 0xFFFFFFFFu);
+    CHECK(parse(bad, info) == DemoError::bad_directory);
+    bad = bytes;
+    put_u32(bad, 560, 1025);
+    CHECK(parse(bad, info) == DemoError::bad_directory);
+    bad = bytes;
+    put_u32(bad, 564 + 84, 559);
+    put_u32(bad, 564 + 88, 2);
+    CHECK(parse(bad, info) == DemoError::bad_track);
+    CHECK(parse(bytes.substr(0, 543), info) == DemoError::truncated);
+}
 
 void test_telemetry_header() {
     gd_telemetry_header header{};
@@ -772,6 +839,7 @@ void test_unique_handle() {
 }  // namespace
 
 int main() {
+    test_goldsrc_demo_metadata();
     test_telemetry_header();
     test_query_info();
     test_echo();
