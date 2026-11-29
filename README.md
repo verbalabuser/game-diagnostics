@@ -3,7 +3,7 @@
 An original Windows 11 x64 project for studying game telemetry, 3D projection,
 diagnostic rendering, and a small KMDF device interface in an isolated lab. The
 simulator owns and publishes its state; the viewer consumes that state through a
-versioned named-pipe protocol. No third-party game integration is planned.
+versioned named-pipe protocol.
 
 ## Status
 
@@ -62,7 +62,4 @@ SimHost, and viewer need the Windows build.
 
 ## Scope
 
-The driver will identify itself and respond to a bounded challenge request. It
-will not inspect other processes, read arbitrary memory, intercept input, or
-provide a path for game telemetry. Targeting is a visual simulation with a
-virtual reticle inside the viewer; it never sends mouse or game input.
+The driver will identify itself and respond to a bounded challenge request.
