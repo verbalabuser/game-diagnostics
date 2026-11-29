@@ -244,7 +244,31 @@ E_ACCESSDENIED on this build even when elevated).
 - [x] 125% (DPI 120): window 1618x918 px fits; text sharp and unclipped,
   letterboxing correct, 58 fps, 0 dropped; exit code 0.
 
+## Phase 7 work and evidence
+
+- [x] `targeting` (portable): angular offset between the view axis and an
+  entity, cone selection by half-angle (15 degrees), range (150 m), and the
+  F4 team filter; ordering by angle, then distance, then id with explicit
+  tolerances, so the choice is stable; time-based smoothing
+  `alpha = 1 - exp(-lambda * dt)`; a reticle smoother in NDC that returns
+  to the centre without a target and keeps a bounded 90-point trail.
+  Operates on the viewer's own interpolated frame and generates no OS input.
+- [x] `CommonTests`: 231 checks on Windows, 220 portable under GCC (adds
+  angle cases, cone/range/behind/at-camera exclusion, angle and distance
+  ties, id tie-break with mirror angles, team filter, determinism, alpha
+  composition, equal results at 30/60/144 Hz matching the analytic value,
+  return to centre, trail order and bound, NDC projection).
+- [x] Viewer: cyan virtual reticle always drawn; F5 debug layer with the
+  cone's screen circle (radius `tan(half_angle) * y_scale * height / 2`),
+  candidate vectors, selected-target ring with angular error and distance,
+  and the reticle trail; panel shows target, angle, distance, and
+  candidate count.
+- [x] Host run (Release, 128 entities, F5 on): 59 fps, 1.6-1.7 ms per frame,
+  about 10% of one core; target switches observed with the reticle easing
+  between targets; viewer exits with code 0.
+
 ## Immediate next work
 
-Begin Phase 7
-(target selection, FOV, smoothing, and debug drawing on the virtual reticle).
+Begin Phase 8: profile frame time, telemetry latency, CPU, and handle counts
+at 1080p with 256 entities; optimize only what measurements show, or record
+the limit.
