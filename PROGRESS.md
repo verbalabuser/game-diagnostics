@@ -9,7 +9,7 @@ Updated: 2026-11-29
 | 3. Basic kernel driver | KMDF control device, access policy, `QUERY_INFO`/`ECHO` | VM load/unload and negative IOCTL tests pass | Complete |
 | 4. User-mode communication | RAII device client and diagnostics view | Connect, query, handle denial/absence, repeated open/close | Complete |
 | 5. Simulation and telemetry | Deterministic entities, camera, local pipe protocol | Headless snapshot, schema, and reconnect tests pass | Complete |
-| 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | In progress; implemented, tests pass, multi-DPI visual check open |
+| 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | Complete |
 | 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Pending |
 | 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Pending |
 | 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Pending |
@@ -241,9 +241,10 @@ E_ACCESSDENIED on this build even when elevated).
   fit the 960x492-DIP work area and the panel hid a third of the scene.
   Fixed: the initial window is capped at 90% of the monitor work area, and
   F6 cycles the panel full / compact (2 lines) / hidden. Rechecked at 200%.
-- [ ] 125%.
+- [x] 125% (DPI 120): window 1618x918 px fits; text sharp and unclipped,
+  letterboxing correct, 58 fps, 0 dropped; exit code 0.
 
 ## Immediate next work
 
-Finish the Phase 6 DPI check, then begin Phase 7
+Begin Phase 7
 (target selection, FOV, smoothing, and debug drawing on the virtual reticle).
