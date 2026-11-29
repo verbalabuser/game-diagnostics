@@ -11,6 +11,7 @@
 #include <dwrite.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -80,6 +81,7 @@ private:
     gd::viewer::ViewOptions view_options_;
     gd::UniqueHandle frame_timer_;
     bool animating_ = false;
+    int panel_mode_ = 0;  // 0 full, 1 compact, 2 hidden (F6)
     double last_render_ms_ = 0.0;
     double frame_interval_ms_ = 0.0;  // smoothed time between presented frames
     std::chrono::steady_clock::time_point last_frame_{};
@@ -122,8 +124,23 @@ bool ViewerApp::initialize(HINSTANCE instance, int show_command) {
     window_class.lpszClassName = kWindowClass;
     if (RegisterClassExW(&window_class) == 0) return false;
 
+    // 1280x720 DIPs, but no more than 90% of the primary monitor's work area
+    // (at 200% scaling a 1080p screen has only 960x540 DIPs).
     const UINT dpi = GetDpiForSystem();
-    RECT bounds{0, 0, MulDiv(1280, static_cast<int>(dpi), 96), MulDiv(720, static_cast<int>(dpi), 96)};
+    int client_width = MulDiv(1280, static_cast<int>(dpi), 96);
+    int client_height = MulDiv(720, static_cast<int>(dpi), 96);
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+        RECT frame{0, 0, 0, 0};
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+        const int work_width = static_cast<int>(monitor.rcWork.right - monitor.rcWork.left);
+        const int work_height = static_cast<int>(monitor.rcWork.bottom - monitor.rcWork.top);
+        const int frame_width = static_cast<int>(frame.right - frame.left);
+        const int frame_height = static_cast<int>(frame.bottom - frame.top);
+        client_width = std::min(client_width, work_width * 9 / 10 - frame_width);
+        client_height = std::min(client_height, work_height * 9 / 10 - frame_height);
+    }
+    RECT bounds{0, 0, std::max(client_width, 320), std::max(client_height, 240)};
     AdjustWindowRectExForDpi(&bounds, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
 
     window_ = CreateWindowExW(0, kWindowClass, L"Game Diagnostics Lab - Viewer", WS_OVERLAPPEDWINDOW,
@@ -172,6 +189,7 @@ LRESULT ViewerApp::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         case VK_F2: view_options_.labels = !view_options_.labels; break;
         case VK_F3: view_options_.health = !view_options_.health; break;
         case VK_F4: view_options_.team = static_cast<std::uint16_t>((view_options_.team + 1) % 3); break;
+        case VK_F6: panel_mode_ = (panel_mode_ + 1) % 3; break;  // full, compact, hidden
         case VK_F8: if (monitor_) monitor_->probe_now(); break;
         default: return DefWindowProcW(window_, message, wparam, lparam);
         }
@@ -244,6 +262,19 @@ std::vector<std::wstring> ViewerApp::panel_lines() const {
     std::vector<std::wstring> lines;
     if (!monitor_) return lines;
 
+    if (panel_mode_ == 1) {  // compact: link state and frame rate only
+        if (telemetry_) {
+            const auto described = gd::telemetry::describe(telemetry_->status(), telemetry_->snapshots(),
+                                                           std::chrono::steady_clock::now());
+            if (!described.empty()) lines.push_back(widen(described.front()));
+        }
+        char compact[96];
+        std::snprintf(compact, sizeof(compact), "%.0f fps  (F6: hide panel)",
+                      frame_interval_ms_ > 0.0 ? 1000.0 / frame_interval_ms_ : 0.0);
+        lines.push_back(widen(compact));
+        return lines;
+    }
+
     const gd::viewer::DriverSnapshot snapshot = monitor_->snapshot();
     for (const std::string& line : gd::describe(snapshot.diagnostics)) lines.push_back(widen(line));
 
@@ -261,7 +292,7 @@ std::vector<std::wstring> ViewerApp::panel_lines() const {
         }
     }
     const char* team = view_options_.team == 0 ? "all" : (view_options_.team == 1 ? "red" : "blue");
-    std::snprintf(buffer, sizeof(buffer), "View: F1 boxes %s  F2 labels %s  F3 health %s  F4 team %s",
+    std::snprintf(buffer, sizeof(buffer), "View: F1 boxes %s  F2 labels %s  F3 health %s  F4 team %s  F6 panel",
                   view_options_.boxes ? "on" : "off", view_options_.labels ? "on" : "off",
                   view_options_.health ? "on" : "off", team);
     lines.push_back(widen(buffer));
@@ -312,28 +343,31 @@ void ViewerApp::render() {
                           D2D1::RectF(0.0f, 0.0f, size.width, size.height), brush_.Get());
     }
 
-    constexpr float x = 16.0f, y = 16.0f, width = 560.0f, line_height = 21.0f, header = 44.0f;
-    const float height = header + line_height * static_cast<float>(lines.size()) + 12.0f;
-    const D2D1_ROUNDED_RECT panel = D2D1::RoundedRect(D2D1::RectF(x, y, x + width, y + height), 6.0f, 6.0f);
+    if (panel_mode_ != 2) {
+        constexpr float x = 16.0f, y = 16.0f, line_height = 21.0f, header = 44.0f;
+        const float width = panel_mode_ == 1 ? 440.0f : 600.0f;
+        const float height = header + line_height * static_cast<float>(lines.size()) + 12.0f;
+        const D2D1_ROUNDED_RECT panel = D2D1::RoundedRect(D2D1::RectF(x, y, x + width, y + height), 6.0f, 6.0f);
 
-    brush_->SetColor(D2D1::ColorF(0.12f, 0.14f, 0.17f, 0.94f));
-    target_->FillRoundedRectangle(panel, brush_.Get());
-    brush_->SetColor(D2D1::ColorF(0.24f, 0.27f, 0.32f));
-    target_->DrawRoundedRectangle(panel, brush_.Get(), 1.0f);
+        brush_->SetColor(D2D1::ColorF(0.12f, 0.14f, 0.17f, 0.94f));
+        target_->FillRoundedRectangle(panel, brush_.Get());
+        brush_->SetColor(D2D1::ColorF(0.24f, 0.27f, 0.32f));
+        target_->DrawRoundedRectangle(panel, brush_.Get(), 1.0f);
 
-    brush_->SetColor(state_color(state));
-    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 20.0f, y + 24.0f), 5.0f, 5.0f), brush_.Get());
+        brush_->SetColor(state_color(state));
+        target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 20.0f, y + 24.0f), 5.0f, 5.0f), brush_.Get());
 
-    brush_->SetColor(D2D1::ColorF(0.92f, 0.93f, 0.95f));
-    const std::wstring title = L"Diagnostics";
-    target_->DrawText(title.c_str(), static_cast<UINT32>(title.size()), title_format_.Get(),
-                      D2D1::RectF(x + 34.0f, y + 12.0f, x + width - 12.0f, y + 38.0f), brush_.Get());
+        brush_->SetColor(D2D1::ColorF(0.92f, 0.93f, 0.95f));
+        const std::wstring title = L"Diagnostics";
+        target_->DrawText(title.c_str(), static_cast<UINT32>(title.size()), title_format_.Get(),
+                          D2D1::RectF(x + 34.0f, y + 12.0f, x + width - 12.0f, y + 38.0f), brush_.Get());
 
-    brush_->SetColor(D2D1::ColorF(0.78f, 0.80f, 0.84f));
-    for (size_t i = 0; i < lines.size(); ++i) {
-        const float top = y + header + line_height * static_cast<float>(i);
-        target_->DrawText(lines[i].c_str(), static_cast<UINT32>(lines[i].size()), body_format_.Get(),
-                          D2D1::RectF(x + 16.0f, top, x + width - 12.0f, top + line_height), brush_.Get());
+        brush_->SetColor(D2D1::ColorF(0.78f, 0.80f, 0.84f));
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const float top = y + header + line_height * static_cast<float>(i);
+            target_->DrawText(lines[i].c_str(), static_cast<UINT32>(lines[i].size()), body_format_.Get(),
+                              D2D1::RectF(x + 16.0f, top, x + width - 12.0f, top + line_height), brush_.Get());
+        }
     }
 
     if (target_->EndDraw() == D2DERR_RECREATE_TARGET) discard_device_resources();

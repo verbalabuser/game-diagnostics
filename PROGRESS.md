@@ -233,8 +233,15 @@ E_ACCESSDENIED on this build even when elevated).
 - [x] Host measurement (Release, 1280x720 window, 100% scaling): 256
   entities at 59 fps, 2.8 ms render per frame, about 14% of one core; 0
   dropped, 0 malformed snapshots; viewer exits with code 0.
-- [ ] Visual check at 125%, 150%, and 200% display scaling (panel, labels,
-  and boxes scale; viewport stays letterboxed; no clipped text).
+- [x] 150% (DPI 144) on a 1920x1080 display: a running viewer picked up the
+  change live (`WM_DPICHANGED`), and a freshly started one opened at the
+  right size; text and lines sharp, no clipped text, letterboxing correct,
+  59 fps, 0 dropped.
+- [x] 200% (DPI 192): rendering correct, but the 1280x720-DIP window did not
+  fit the 960x492-DIP work area and the panel hid a third of the scene.
+  Fixed: the initial window is capped at 90% of the monitor work area, and
+  F6 cycles the panel full / compact (2 lines) / hidden. Rechecked at 200%.
+- [ ] 125%.
 
 ## Immediate next work
 
