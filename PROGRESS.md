@@ -1,6 +1,6 @@
 # Progress and gates
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
 | Phase | Deliverable | Exit gate | State |
 | --- | --- | --- | --- |
@@ -13,6 +13,23 @@ Updated: 2026-11-29
 | 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Complete |
 | 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Complete |
 | 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Complete |
+| 10.1 Recorded-demo metadata | Bounded GoldSrc header/directory parser and inspection CLI | Portable Debug/Release tests, malformed-input checks | Portable gate passed; Windows gate pending |
+
+## Recorded-demo analysis extension
+
+- Added `goldsrc_demo` to the common library and `Cs16DemoInspect` to the
+  Visual Studio solution. The parser reports map, protocol, checksum, and
+  track metadata from completed `cstrike` protocol-5 `.dem` files.
+- Added synthetic valid and malformed file tests, including bad magic,
+  protocol, game directory, missing directory, out-of-range directory,
+  excessive track count, invalid track bounds, and truncated header.
+- On Linux, `bash scripts/check-portable.sh` passes in Debug and Release:
+  253 `CommonTests` checks in each configuration; the CLI also compiles in
+  each configuration. Baseline was 237 checks.
+- Windows x64 solution builds and a real Steam CS 1.6 recording have not been
+  tested for this extension yet. The CLI has no frame or entity decoding;
+  Viewer still receives SimHost snapshots only. The diagnostic driver is
+  unchanged.
 
 ## Phase 1 decisions
 
