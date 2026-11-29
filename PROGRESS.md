@@ -12,7 +12,7 @@ Updated: 2026-11-29
 | 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | Complete |
 | 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Complete |
 | 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Complete |
-| 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Pending |
+| 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Complete |
 
 ## Phase 1 decisions
 
@@ -304,7 +304,37 @@ at 60 Hz, 125% scaling, Release build. Method and tools: `docs/performance.md`.
   83% of the frame budget unused; no further optimization is justified by
   these measurements.
 
-## Immediate next work
+## Phase 9 work and evidence
 
-Phase 9: Driver Verifier stress run of the final driver in the VM, a WinDbg
-guide, VM setup documentation consolidation, and a known-limitations list.
+- [x] `DriverSmoke --stress S --threads N` (randomized valid/invalid IOCTL
+  mix with open/close churn) and `install-test-driver.ps1 -Action
+  WdfVerifierOn/Off`.
+- [x] Docs: `docs/vm-setup.md` (reproducible VM setup with pitfalls),
+  `docs/debugging.md` (dump analysis and KDNET; not yet exercised),
+  `docs/known-limitations.md`, Phase 9 procedure in `docs/driver-testing.md`.
+- [x] VM stress run (2026-11-29, Debug driver, **without Driver Verifier**:
+  `verifier /query` reported no verified drivers): 8 threads x 300 s,
+  62 692 288 requests (208 974/s), 979 567 opens, 0 open failures, 0
+  mismatches, post-stress probe connected (4 checks); `--cycles 1000`
+  23 011 checks; 50 load/unload cycles (34 + 2 checks each); no crash.
+- [x] VM stress run under Driver Verifier (2026-11-29, Debug driver):
+  `verifier /query` before and after showed flags `0x001209bb` (special
+  pool, IRQL, pool tracking, I/O, deadlock, DMA, security, misc, DDI
+  compliance) with `GdDiag.sys` in the verification list. 8 threads x 300 s:
+  26 298 176 requests (87 661/s, the expected slowdown under Verifier),
+  410 909 opens, 0 open failures, 0 mismatches, post-stress probe connected
+  (4 checks); no bug check, no Verifier finding; GdDiag made no pool
+  allocations of its own. Verifier was reset afterwards.
+- [x] KMDF verifier: enabled with `-Action WdfVerifierOn` per the procedure;
+  the module's `load: 2` count is consistent with the required driver
+  restart, but the `reg query` confirming `VerifierOn`/`VerifyOn` was not
+  captured. Recorded here as not independently confirmed.
+- [x] Gate: clean test run (stress, 1000 cycles, 50 load/unload cycles, and
+  stress under Driver Verifier), reproducible setup (`docs/vm-setup.md`),
+  known limitations recorded (`docs/known-limitations.md`).
+
+## Status
+
+All nine phases are complete. Remaining ideas are listed in
+`docs/known-limitations.md` (settings file and key rebinding, WinDbg
+procedures not yet exercised, KMDF-verifier confirmation capture).

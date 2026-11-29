@@ -19,7 +19,19 @@ annotation boxes, labels, and health bars, checked at 100-200% scaling.
 Phase 7 is complete: deterministic target selection in a field-of-view cone
 with a time-smoothed virtual reticle and an F5 debug layer. Phase 8 is
 complete: 60 fps at 1920x1080 with 256 entities over a 10-minute soak, with
-no leaks (see [docs/performance.md](docs/performance.md)). See [PROGRESS.md](PROGRESS.md) for gates,
+no leaks (see [docs/performance.md](docs/performance.md)). Phase 9 is
+complete: the driver passed a multi-threaded stress run under Driver
+Verifier, and setup, debugging, and limitations are documented. All nine
+phases are complete.
+
+## Documentation
+
+- [docs/windows-build.md](docs/windows-build.md): toolchain, build, running SimHost and the viewer
+- [docs/vm-setup.md](docs/vm-setup.md): creating the test VM
+- [docs/driver-testing.md](docs/driver-testing.md): driver gate procedures
+- [docs/debugging.md](docs/debugging.md): WinDbg dump analysis and live kernel debugging
+- [docs/performance.md](docs/performance.md): measurement tools and how to read them
+- [docs/known-limitations.md](docs/known-limitations.md): scope limits and untested areas See [PROGRESS.md](PROGRESS.md) for gates,
 [ARCHITECTURE.md](ARCHITECTURE.md) for design,
 [docs/windows-build.md](docs/windows-build.md) for setup, and
 [docs/driver-testing.md](docs/driver-testing.md) for the VM procedure.

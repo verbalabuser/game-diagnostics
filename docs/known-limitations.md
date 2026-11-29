@@ -17,6 +17,9 @@ verified gap, not a known defect.
 - Tested on one VM (Hyper-V, Windows 11 26H2 build 26300); no ARM64 build.
 - WinDbg procedures in `docs/debugging.md` are documented but have not been
   exercised end to end, because no gate run produced a bug check.
+- The Phase 9 stress run under Driver Verifier is confirmed; the KMDF
+  verifier was enabled per the procedure, but its registry state was not
+  captured during that run.
 
 ## Telemetry
 
