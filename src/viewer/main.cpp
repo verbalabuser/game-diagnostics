@@ -1,9 +1,11 @@
-// Viewer: Win32 window with a Direct2D/DirectWrite diagnostics panel.
-// Shows the optional driver's status (Phase 4) and the SimHost telemetry link
-// (Phase 5); the simulation viewport arrives in Phase 6. F8 re-probes the
-// driver immediately.
+// Viewer: Win32 window with a Direct2D/DirectWrite simulation viewport and
+// diagnostics panel. Shows the optional driver's status (Phase 4), the SimHost
+// telemetry link (Phase 5), and the interpolated scene with annotations
+// (Phase 6). Keys: F1 boxes, F2 labels, F3 health bars, F4 team filter,
+// F8 re-probe the driver.
 
 #include "driver_monitor.hpp"
+#include "scene_renderer.hpp"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -15,8 +17,12 @@
 #include <string>
 #include <vector>
 
+#include <cwchar>
+
 #include "device_status.hpp"
 #include "gd_telemetry_protocol.h"
+#include "scene_view.hpp"
+#include "simulation.hpp"  // default arena size for the ground grid
 #include "telemetry_monitor.hpp"
 
 namespace {
@@ -47,8 +53,11 @@ D2D1_COLOR_F state_color(DriverState state) {
 class ViewerApp {
 public:
     bool initialize(HINSTANCE instance, int show_command);
+    [[nodiscard]] HANDLE frame_timer() const noexcept { return frame_timer_.get(); }
+    void on_frame_timer() { InvalidateRect(window_, nullptr, FALSE); }
 
 private:
+    [[nodiscard]] std::chrono::steady_clock::duration frame_period() const;
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT handle_message(UINT message, WPARAM wparam, LPARAM lparam);
 
@@ -63,14 +72,25 @@ private:
     ComPtr<IDWriteTextFormat> title_format_;
     ComPtr<IDWriteTextFormat> body_format_;
     ComPtr<IDWriteTextFormat> hint_format_;
+    ComPtr<IDWriteTextFormat> label_format_;
     ComPtr<ID2D1HwndRenderTarget> target_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     std::unique_ptr<DriverMonitor> monitor_;
     std::unique_ptr<gd::telemetry::TelemetryMonitor> telemetry_;
+    gd::viewer::ViewOptions view_options_;
+    gd::UniqueHandle frame_timer_;
+    bool animating_ = false;
     double last_render_ms_ = 0.0;
+    double frame_interval_ms_ = 0.0;  // smoothed time between presented frames
+    std::chrono::steady_clock::time_point last_frame_{};
 };
 
 bool ViewerApp::initialize(HINSTANCE instance, int show_command) {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer == nullptr) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    if (timer == nullptr) return false;
+    frame_timer_.reset(timer);
+
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_factory_.GetAddressOf()))) return false;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf())))) {
@@ -83,9 +103,13 @@ bool ViewerApp::initialize(HINSTANCE instance, int show_command) {
     };
     if (FAILED(make_format(17.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, title_format_)) ||
         FAILED(make_format(14.0f, DWRITE_FONT_WEIGHT_NORMAL, body_format_)) ||
-        FAILED(make_format(15.0f, DWRITE_FONT_WEIGHT_NORMAL, hint_format_))) {
+        FAILED(make_format(15.0f, DWRITE_FONT_WEIGHT_NORMAL, hint_format_)) ||
+        FAILED(make_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, label_format_))) {
         return false;
     }
+    label_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    label_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
+    label_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     hint_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     hint_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     body_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -139,11 +163,19 @@ LRESULT ViewerApp::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
 
     case kDriverUpdatedMessage:
     case WM_TIMER:
-        InvalidateRect(window_, nullptr, FALSE);
+        if (!animating_) InvalidateRect(window_, nullptr, FALSE);  // the frame timer drives redraws while animating
         return 0;
 
     case WM_KEYDOWN:
-        if (wparam == VK_F8 && monitor_) monitor_->probe_now();
+        switch (wparam) {
+        case VK_F1: view_options_.boxes = !view_options_.boxes; break;
+        case VK_F2: view_options_.labels = !view_options_.labels; break;
+        case VK_F3: view_options_.health = !view_options_.health; break;
+        case VK_F4: view_options_.team = static_cast<std::uint16_t>((view_options_.team + 1) % 3); break;
+        case VK_F8: if (monitor_) monitor_->probe_now(); break;
+        default: return DefWindowProcW(window_, message, wparam, lparam);
+        }
+        InvalidateRect(window_, nullptr, FALSE);
         return 0;
 
     case WM_PAINT: {
@@ -228,7 +260,13 @@ std::vector<std::wstring> ViewerApp::panel_lines() const {
             lines.push_back(widen(line));
         }
     }
-    std::snprintf(buffer, sizeof(buffer), "Render: %.2f ms per frame", last_render_ms_);
+    const char* team = view_options_.team == 0 ? "all" : (view_options_.team == 1 ? "red" : "blue");
+    std::snprintf(buffer, sizeof(buffer), "View: F1 boxes %s  F2 labels %s  F3 health %s  F4 team %s",
+                  view_options_.boxes ? "on" : "off", view_options_.labels ? "on" : "off",
+                  view_options_.health ? "on" : "off", team);
+    lines.push_back(widen(buffer));
+    const double fps = frame_interval_ms_ > 0.0 ? 1000.0 / frame_interval_ms_ : 0.0;
+    std::snprintf(buffer, sizeof(buffer), "Render: %.2f ms per frame, %.0f fps", last_render_ms_, fps);
     lines.push_back(widen(buffer));
     return lines;
 }
@@ -239,16 +277,40 @@ void ViewerApp::render() {
 
     const D2D1_SIZE_F size = target_->GetSize();
     const DriverState state = monitor_ ? monitor_->snapshot().diagnostics.state : DriverState::not_checked;
+    const gd::telemetry::SnapshotPair pair = telemetry_ ? telemetry_->snapshots() : gd::telemetry::SnapshotPair{};
+    const gd::telemetry::TelemetryStatus link = telemetry_ ? telemetry_->status() : gd::telemetry::TelemetryStatus{};
     const std::vector<std::wstring> lines = panel_lines();
 
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
     target_->Clear(D2D1::ColorF(0.07f, 0.08f, 0.10f));
 
-    brush_->SetColor(D2D1::ColorF(0.33f, 0.36f, 0.42f));
-    const std::wstring hint = L"Simulation viewport (Phase 6)";
-    target_->DrawText(hint.c_str(), static_cast<UINT32>(hint.size()), hint_format_.Get(),
-                      D2D1::RectF(0.0f, 0.0f, size.width, size.height), brush_.Get());
+    if (pair.latest) {
+        // Render one snapshot interval behind, blending the two newest snapshots.
+        const double since_latest = std::chrono::duration<double>(start - link.last_received).count();
+        const float alpha = pair.previous ? gd::view::interpolation_alpha(pair.previous->ticks, pair.latest->ticks,
+                                                                          since_latest)
+                                          : 1.0f;
+        const gd::view::RenderFrame frame = gd::view::interpolate(pair.previous.get(), *pair.latest, alpha);
+        const gd::view::Viewport viewport = gd::view::letterbox(size.width, size.height, frame.aspect);
+        gd::viewer::SceneRenderer::draw(target_.Get(), brush_.Get(), label_format_.Get(), frame, viewport,
+                                        view_options_, gd::sim::Config{}.arena_half_extent);
+
+        if (since_latest > 0.5) {
+            wchar_t stale[96];
+            std::swprintf(stale, 96, L"Telemetry stale: last snapshot %.1f s ago", since_latest);
+            const D2D1_RECT_F banner =
+                D2D1::RectF(viewport.x, viewport.y + viewport.height - 44.0f, viewport.x + viewport.width,
+                            viewport.y + viewport.height - 12.0f);
+            brush_->SetColor(D2D1::ColorF(0.95f, 0.70f, 0.25f));
+            target_->DrawText(stale, static_cast<UINT32>(wcslen(stale)), hint_format_.Get(), banner, brush_.Get());
+        }
+    } else {
+        brush_->SetColor(D2D1::ColorF(0.33f, 0.36f, 0.42f));
+        const std::wstring hint = L"Waiting for SimHost telemetry...";
+        target_->DrawText(hint.c_str(), static_cast<UINT32>(hint.size()), hint_format_.Get(),
+                          D2D1::RectF(0.0f, 0.0f, size.width, size.height), brush_.Get());
+    }
 
     constexpr float x = 16.0f, y = 16.0f, width = 560.0f, line_height = 21.0f, header = 44.0f;
     const float height = header + line_height * static_cast<float>(lines.size()) + 12.0f;
@@ -275,7 +337,37 @@ void ViewerApp::render() {
     }
 
     if (target_->EndDraw() == D2DERR_RECREATE_TARGET) discard_device_resources();
-    last_render_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+
+    const auto end = std::chrono::steady_clock::now();
+    last_render_ms_ = std::chrono::duration<double, std::milli>(end - start).count();
+    if (last_frame_ != std::chrono::steady_clock::time_point{}) {
+        const double interval = std::chrono::duration<double, std::milli>(end - last_frame_).count();
+        frame_interval_ms_ = frame_interval_ms_ == 0.0 ? interval : frame_interval_ms_ * 0.9 + interval * 0.1;
+    }
+    last_frame_ = end;
+
+    // Animate while telemetry flows, one frame per display refresh: the HWND
+    // render target does not block on vertical blank under DWM, so the next
+    // frame is scheduled on a high-resolution timer that the message loop
+    // waits on. Otherwise the 250 ms clock timer and update messages suffice.
+    animating_ = link.state == gd::telemetry::LinkState::connected && !IsIconic(window_);
+    if (animating_) {
+        const auto next = start + frame_period();
+        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(next - std::chrono::steady_clock::now());
+        LARGE_INTEGER due{};
+        due.QuadPart = -std::max<long long>(1, wait.count() / 100);
+        SetWaitableTimer(frame_timer_.get(), &due, 0, nullptr, nullptr, FALSE);
+    }
+}
+
+std::chrono::steady_clock::duration ViewerApp::frame_period() const {
+    int hz = 60;
+    if (HDC dc = GetDC(window_)) {
+        hz = GetDeviceCaps(dc, VREFRESH);
+        ReleaseDC(window_, dc);
+    }
+    if (hz < 30 || hz > 360) hz = 60;  // 0/1 mean "hardware default"
+    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
 }
 
 }  // namespace
@@ -290,10 +382,16 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
         return 1;
     }
 
-    MSG message{};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    // Message loop that also wakes for the frame timer.
+    HANDLE frame_timer = app.frame_timer();
+    for (;;) {
+        const DWORD wait = MsgWaitForMultipleObjectsEx(1, &frame_timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (wait == WAIT_OBJECT_0) app.on_frame_timer();
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) return static_cast<int>(message.wParam);
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
-    return static_cast<int>(message.wParam);
 }

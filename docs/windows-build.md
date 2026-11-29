@@ -51,7 +51,12 @@ clean, 2 pipe already in use (another SimHost), 64 bad arguments.
 
 The viewer panel shows the link state, snapshots received/dropped/malformed,
 entity count, simulation tick, and snapshot age ("stale" above 500 ms). It
-reconnects on its own when SimHost restarts. Run SimHost and the viewer as the
+reconnects on its own when SimHost restarts.
+
+The viewport (Phase 6) draws the simulator's camera view, letterboxed to its
+aspect ratio and interpolated between the two newest snapshots. Keys: F1
+boxes, F2 labels, F3 health bars, F4 team filter (all/red/blue), F8 re-probe
+the driver. Run SimHost and the viewer as the
 same user; the pipe admits only that user and SYSTEM, and one viewer at a time. `CommonTests.exe`
 also tests the driver's request validation (`driver/gd_validate.c`) without
 loading the driver. `DriverSmoke.exe --expect-absent` can run on any machine;

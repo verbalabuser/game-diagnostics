@@ -14,7 +14,9 @@ device client and the viewer's Direct2D diagnostics panel, verified in the VM
 for connected, absent, access-denied, and stop-while-open cases. Phase 5 is
 complete: SimHost runs a deterministic 60 Hz simulation and publishes
 validated snapshots over a local named pipe; the viewer reconnects and shows
-link health. Next is Phase 6, the simulation viewport. See [PROGRESS.md](PROGRESS.md) for gates,
+link health. Phase 6 (the interpolated Direct2D viewport with annotation
+boxes, labels, and health bars) is implemented and tested; its multi-DPI
+visual check is open. See [PROGRESS.md](PROGRESS.md) for gates,
 [ARCHITECTURE.md](ARCHITECTURE.md) for design,
 [docs/windows-build.md](docs/windows-build.md) for setup, and
 [docs/driver-testing.md](docs/driver-testing.md) for the VM procedure.

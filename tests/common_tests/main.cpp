@@ -22,6 +22,7 @@
 #include "gd_driver_protocol.h"
 #include "gd_validate.h"
 #include "protocol.hpp"
+#include "scene_view.hpp"
 #include "sim_math.hpp"
 #include "simulation.hpp"
 #include "telemetry_codec.hpp"
@@ -432,6 +433,141 @@ void test_simulation() {
     CHECK(clip.w > 0.0f && near_equal(clip.x / clip.w, 0.0f, 1e-3f) && near_equal(clip.y / clip.w, 0.0f, 1e-3f));
 }
 
+// ------------------------------------------------------------ Phase 6
+
+// Camera at the origin looking along +Z, 90 degree vertical FOV, square
+// 1000x1000 viewport at (0, 0): NDC (x, y) maps to (500 + 500x, 500 - 500y).
+struct TestCamera {
+    gd::math::Mat4 view_projection;
+    gd::view::Viewport viewport{0.0f, 0.0f, 1000.0f, 1000.0f};
+    TestCamera() {
+        const auto view = gd::math::look_to_lh({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f});
+        view_projection = gd::math::multiply(view, gd::math::perspective_fov_lh(1.5707963f, 1.0f, 1.0f, 100.0f));
+    }
+};
+
+void test_projection() {
+    using namespace gd::view;
+    const TestCamera cam;
+
+    // letterbox: wide window gets pillars, tall window gets bars.
+    Viewport v = letterbox(1920.0f, 1000.0f, 16.0f / 9.0f);
+    CHECK(near_equal(v.height, 1000.0f) && near_equal(v.width, 1777.7778f, 0.01f) && near_equal(v.x, 71.1111f, 0.01f));
+    v = letterbox(800.0f, 800.0f, 16.0f / 9.0f);
+    CHECK(near_equal(v.width, 800.0f) && near_equal(v.height, 450.0f) && near_equal(v.y, 175.0f));
+    v = letterbox(0.0f, 600.0f, 1.0f);
+    CHECK(v.width == 0.0f);
+
+    // ndc_to_screen corners (+y up in NDC, down on screen).
+    ScreenPoint p = ndc_to_screen(-1.0f, 1.0f, 0.0f, cam.viewport);
+    CHECK(near_equal(p.x, 0.0f) && near_equal(p.y, 0.0f));
+    p = ndc_to_screen(1.0f, -1.0f, 0.0f, {10.0f, 20.0f, 100.0f, 50.0f});
+    CHECK(near_equal(p.x, 110.0f) && near_equal(p.y, 70.0f));
+
+    // Centre, edges, behind, beyond far.
+    auto q = project_point({0.0f, 0.0f, 10.0f}, cam.view_projection, cam.viewport);
+    CHECK(q && near_equal(q->x, 500.0f) && near_equal(q->y, 500.0f));
+    q = project_point({9.999f, 0.0f, 10.0f}, cam.view_projection, cam.viewport);  // just inside the right edge
+    CHECK(q && near_equal(q->x, 1000.0f, 0.1f) && near_equal(q->y, 500.0f));
+    q = project_point({0.0f, 5.0f, 10.0f}, cam.view_projection, cam.viewport);  // up is up
+    CHECK(q && q->y < 500.0f);
+    CHECK(!project_point({11.0f, 0.0f, 10.0f}, cam.view_projection, cam.viewport));  // just outside
+    CHECK(!project_point({0.0f, 0.0f, -5.0f}, cam.view_projection, cam.viewport));   // behind
+    CHECK(!project_point({0.0f, 0.0f, 0.5f}, cam.view_projection, cam.viewport));    // inside near plane
+    CHECK(!project_point({0.0f, 0.0f, 150.0f}, cam.view_projection, cam.viewport));  // beyond far
+    q = project_point({0.0f, 0.0f, 1.0f}, cam.view_projection, cam.viewport);
+    CHECK(q && near_equal(q->depth, 0.0f));
+
+    // Segment clipping against the near plane.
+    auto s = project_segment({0.0f, 0.0f, 10.0f}, {0.0f, 0.0f, -10.0f}, cam.view_projection, cam.viewport);
+    CHECK(s.has_value());
+    CHECK(!project_segment({0.0f, 0.0f, -2.0f}, {1.0f, 0.0f, -10.0f}, cam.view_projection, cam.viewport));
+    s = project_segment({-1.0f, -1.0f, 2.0f}, {-1.0f, -1.0f, -4.0f}, cam.view_projection, cam.viewport);
+    CHECK(s && std::isfinite(s->x1) && std::isfinite(s->y1));  // clipped end is finite
+
+    // Boxes: fully visible box matches its corners' projection.
+    auto r = project_box({0.0f, 0.0f, 10.0f}, {2.0f, 2.0f, 2.0f}, cam.view_projection, cam.viewport);
+    CHECK(r.has_value());
+    if (r) {
+        // Nearest face at z = 9: half-size 1 -> 500 +- 500/9.
+        CHECK(near_equal(r->left, 500.0f - 500.0f / 9.0f, 0.05f) && near_equal(r->right, 500.0f + 500.0f / 9.0f, 0.05f));
+        CHECK(near_equal(r->top, 500.0f - 500.0f / 9.0f, 0.05f) && near_equal(r->bottom, 500.0f + 500.0f / 9.0f, 0.05f));
+    }
+    // Box straddling the camera plane: finite rect, clipped to the viewport.
+    r = project_box({0.0f, 0.0f, 0.5f}, {1.0f, 1.0f, 4.0f}, cam.view_projection, cam.viewport);
+    CHECK(r.has_value());
+    if (r) {
+        CHECK(std::isfinite(r->left) && std::isfinite(r->right) && std::isfinite(r->top) && std::isfinite(r->bottom));
+        CHECK(r->left >= 0.0f && r->right <= 1000.0f && r->top >= 0.0f && r->bottom <= 1000.0f);
+        CHECK(r->width() > 500.0f);  // the near part fills most of the view
+    }
+    // Entirely behind, entirely off to the side.
+    CHECK(!project_box({0.0f, 0.0f, -10.0f}, {2.0f, 2.0f, 2.0f}, cam.view_projection, cam.viewport));
+    CHECK(!project_box({50.0f, 0.0f, 10.0f}, {2.0f, 2.0f, 2.0f}, cam.view_projection, cam.viewport));
+    // Partly off the right edge: clipped to the viewport.
+    r = project_box({10.0f, 0.0f, 10.0f}, {2.0f, 2.0f, 2.0f}, cam.view_projection, cam.viewport);
+    CHECK(r && near_equal(r->right, 1000.0f) && r->left < 1000.0f);
+
+    // Corner layout used by kBoxEdges: every edge joins corners differing in one bit.
+    bool edges_ok = true;
+    for (const auto& e : kBoxEdges) {
+        const int diff = e[0] ^ e[1];
+        edges_ok = edges_ok && (diff == 1 || diff == 2 || diff == 4);
+    }
+    CHECK(edges_ok);
+    const auto corners = box_corners({1.0f, 2.0f, 3.0f}, {2.0f, 4.0f, 6.0f});
+    CHECK(corners[0].x == 0.0f && corners[0].y == 0.0f && corners[0].z == 0.0f);
+    CHECK(corners[7].x == 2.0f && corners[7].y == 4.0f && corners[7].z == 6.0f);
+}
+
+void test_interpolation() {
+    using namespace gd::view;
+    constexpr float pi = 3.14159265f;
+
+    CHECK(near_equal(lerp_angle(0.0f, 1.0f, 0.5f), 0.5f));
+    CHECK(near_equal(std::fabs(lerp_angle(pi - 0.1f, -pi + 0.1f, 0.5f)), pi, 1e-3f));  // across the seam
+    CHECK(near_equal(lerp_angle(-pi + 0.1f, pi - 0.1f, 0.25f), -pi + 0.05f, 1e-3f));
+
+    CHECK(interpolation_alpha(100, 102, 0.0) == 0.0f);
+    CHECK(near_equal(interpolation_alpha(100, 102, 1.0 / 60.0), 0.5f));
+    CHECK(interpolation_alpha(100, 102, 1.0) == 1.0f);   // late: hold at latest
+    CHECK(interpolation_alpha(100, 100, 0.01) == 1.0f);  // no span
+    CHECK(interpolation_alpha(100, 102, -1.0) == 0.0f);
+
+    gd::sim::Config config;
+    config.entity_count = 8;
+    gd::sim::Simulation sim(config);
+    const gd::telemetry::Snapshot a = sim.snapshot(1);
+    for (int i = 0; i < 2; ++i) sim.step();
+    const gd::telemetry::Snapshot b = sim.snapshot(2);
+
+    RenderFrame f0 = interpolate(&a, b, 0.0f);
+    RenderFrame f1 = interpolate(&a, b, 1.0f);
+    RenderFrame fh = interpolate(&a, b, 0.5f);
+    const auto find = [](const RenderFrame& f, std::uint32_t id) {
+        for (const auto& e : f.entities) if (e.id == id) return e;
+        return RenderEntity{};
+    };
+    const RenderEntity e0 = find(f0, 3), e1 = find(f1, 3), eh = find(fh, 3);
+    CHECK(near_equal(e0.center.x, a.entities[2].center[0]) && near_equal(e1.center.x, b.entities[2].center[0]));
+    CHECK(near_equal(eh.center.x, (e0.center.x + e1.center.x) * 0.5f));
+    CHECK(near_equal(f1.camera_position.x, b.camera_position[0]) && near_equal(f0.camera_position.x, a.camera_position[0]));
+    CHECK(f1.view_projection == gd::math::multiply(f1.view, f1.projection));
+    CHECK(fh.entities.size() == 8);
+
+    // Sorted far to near.
+    bool sorted = true;
+    for (std::size_t i = 1; i < fh.entities.size(); ++i) sorted = sorted && fh.entities[i - 1].distance >= fh.entities[i].distance;
+    CHECK(sorted);
+
+    // No previous snapshot, or an entity new in `latest`: uses latest state.
+    const RenderFrame solo = interpolate(nullptr, b, 0.3f);
+    CHECK(near_equal(find(solo, 3).center.x, b.entities[2].center[0]));
+    gd::telemetry::Snapshot fewer = a;
+    fewer.entities.erase(fewer.entities.begin() + 2);  // id 3 missing before
+    CHECK(near_equal(find(interpolate(&fewer, b, 0.3f), 3).center.x, b.entities[2].center[0]));
+}
+
 #if defined(_WIN32)
 bool handle_is_open(HANDLE handle) {
     DWORD flags = 0;
@@ -482,6 +618,8 @@ int main() {
     test_math();
     test_codec();
     test_simulation();
+    test_projection();
+    test_interpolation();
 #if defined(_WIN32)
     test_unique_handle();
 #endif

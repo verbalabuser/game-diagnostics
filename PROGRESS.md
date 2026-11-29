@@ -9,7 +9,7 @@ Updated: 2026-11-29
 | 3. Basic kernel driver | KMDF control device, access policy, `QUERY_INFO`/`ECHO` | VM load/unload and negative IOCTL tests pass | Complete |
 | 4. User-mode communication | RAII device client and diagnostics view | Connect, query, handle denial/absence, repeated open/close | Complete |
 | 5. Simulation and telemetry | Deterministic entities, camera, local pipe protocol | Headless snapshot, schema, and reconnect tests pass | Complete |
-| 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | Pending |
+| 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | In progress; implemented, tests pass, multi-DPI visual check open |
 | 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Pending |
 | 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Pending |
 | 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Pending |
@@ -200,9 +200,41 @@ E_ACCESSDENIED on this build even when elevated).
   64 entities; after SimHost is killed it shows "waiting for SimHost" with
   the last data marked stale; the viewer exits with code 0.
 
+## Repository
+
+- [x] Git repository initialised on `main`; baseline commit for Phases 1-5.
+  `.gitattributes` keeps `*.sh` LF and Visual Studio/PowerShell files CRLF.
+- [ ] `scripts/check-portable.sh` under WSL Ubuntu (GCC): WSL and Ubuntu are
+  installed; needs a reboot, the Ubuntu user, and `build-essential`.
+
+## Phase 6 work and evidence
+
+- [x] `scene_view` (portable): letterboxing to the simulator's aspect,
+  NDC-to-viewport mapping, point visibility against the full clip volume,
+  near-plane segment clipping, box-to-rectangle projection that clips each
+  of the 12 box edges at the near plane before forming the 2D rectangle and
+  then intersects it with the viewport, shortest-path angle interpolation,
+  interpolation alpha (render one snapshot interval behind), and frame
+  interpolation by entity id with far-to-near sorting.
+- [x] `CommonTests`: 198 checks (adds letterbox, screen mapping, centre/edge/
+  behind/near/far points, near-clipped segments, fully visible, camera-
+  straddling, behind, off-screen, and edge-clipped boxes, angle seam,
+  alpha, interpolation by id with missing/new entities).
+- [x] Viewer viewport: letterboxed Direct2D scene with ground grid and arena
+  border, team-coloured entity wireframes, annotation boxes (F1), labels with
+  name and distance, nearest-first with overlap culling (F2), health bars
+  (F3), team filter all/red/blue (F4), and a stale-telemetry banner.
+- [x] Frame pacing: the HWND render target does not wait for vertical blank
+  under DWM (measured 371-399 fps, ~50% of a core; `DwmFlush` did not
+  block here), so frames are scheduled on a high-resolution waitable timer
+  at the monitor refresh rate, waited on by the message loop.
+- [x] Host measurement (Release, 1280x720 window, 100% scaling): 256
+  entities at 59 fps, 2.8 ms render per frame, about 14% of one core; 0
+  dropped, 0 malformed snapshots; viewer exits with code 0.
+- [ ] Visual check at 125%, 150%, and 200% display scaling (panel, labels,
+  and boxes scale; viewport stays letterboxed; no clipped text).
+
 ## Immediate next work
 
-Begin Phase 6: the dedicated Direct2D simulation viewport (scene grid, entity
-shapes, annotation boxes from clipped 3D bounds, health bars, labels,
-interpolation between the two newest snapshots), with projection/clip tests
-and visual checks at several DPI settings.
+Finish the Phase 6 DPI check and the WSL portable check, then begin Phase 7
+(target selection, FOV, smoothing, and debug drawing on the virtual reticle).

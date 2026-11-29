@@ -21,6 +21,7 @@ for configuration in Debug Release; do
         "${project_root}/src/common/device_status.cpp" \
         "${project_root}/src/common/telemetry_codec.cpp" \
         "${project_root}/src/common/simulation.cpp" \
+        "${project_root}/src/common/scene_view.cpp" \
         "${project_root}/tests/common_tests/main.cpp" \
         "${build_dir}/gd_validate.o" \
         -o "${build_dir}/common_tests"

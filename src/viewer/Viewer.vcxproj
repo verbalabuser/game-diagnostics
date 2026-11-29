@@ -24,7 +24,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'"><ClCompile><RuntimeLibrary>MultiThreaded</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
-  <ItemGroup><ClCompile Include="main.cpp" /><ClInclude Include="driver_monitor.hpp" /><ClInclude Include="..\..\include\gd_telemetry_protocol.h" /></ItemGroup>
+  <ItemGroup><ClCompile Include="main.cpp" /><ClInclude Include="driver_monitor.hpp" /><ClInclude Include="scene_renderer.hpp" /><ClInclude Include="..\..\include\gd_telemetry_protocol.h" /></ItemGroup>
   <ItemGroup><ProjectReference Include="..\common\GdCommon.vcxproj"><Project>{4F970F22-B1DD-4FD4-8EAB-459B038E8001}</Project></ProjectReference></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
