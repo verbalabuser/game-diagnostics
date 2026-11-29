@@ -55,8 +55,10 @@ reconnects on its own when SimHost restarts.
 
 The viewport (Phase 6) draws the simulator's camera view, letterboxed to its
 aspect ratio and interpolated between the two newest snapshots. Keys: F1
-boxes, F2 labels, F3 health bars, F4 team filter (all/red/blue), F6 panel
-full/compact/hidden, F8 re-probe the driver. Run SimHost and the viewer as the
+boxes, F2 labels, F3 health bars, F4 team filter (all/red/blue), F5
+targeting debug layer, F6 panel full/compact/hidden, F8 re-probe the driver.
+The cyan ring is the virtual reticle: it eases toward the entity nearest the
+view axis inside a 15 degree cone (within 150 m, matching the F4 filter). Run SimHost and the viewer as the
 same user; the pipe admits only that user and SYSTEM, and one viewer at a time. `CommonTests.exe`
 also tests the driver's request validation (`driver/gd_validate.c`) without
 loading the driver. `DriverSmoke.exe --expect-absent` can run on any machine;

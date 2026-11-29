@@ -25,6 +25,7 @@
 #include "scene_view.hpp"
 #include "sim_math.hpp"
 #include "simulation.hpp"
+#include "targeting.hpp"
 #include "telemetry_codec.hpp"
 
 namespace {
@@ -568,6 +569,129 @@ void test_interpolation() {
     CHECK(near_equal(find(interpolate(&fewer, b, 0.3f), 3).center.x, b.entities[2].center[0]));
 }
 
+// ------------------------------------------------------------ Phase 7
+
+// Camera at the origin looking along +Z (yaw 0, pitch 0).
+gd::view::RenderFrame frame_with(std::initializer_list<gd::view::RenderEntity> entities) {
+    gd::view::RenderFrame frame;
+    frame.camera_position = {0.0f, 0.0f, 0.0f};
+    frame.camera_yaw = 0.0f;
+    frame.camera_pitch = 0.0f;
+    frame.view = gd::math::look_to_lh({0, 0, 0}, {0, 0, 1}, {0, 1, 0});
+    frame.projection = gd::math::perspective_fov_lh(1.5707963f, 1.0f, 0.1f, 500.0f);
+    frame.view_projection = gd::math::multiply(frame.view, frame.projection);
+    frame.entities = entities;
+    return frame;
+}
+
+gd::view::RenderEntity at(std::uint32_t id, std::uint16_t team, gd::math::Vec3 center) {
+    gd::view::RenderEntity e;
+    e.id = id;
+    e.team = team;
+    e.center = center;
+    e.dimensions = {1.0f, 2.0f, 1.0f};
+    e.max_health = 100.0f;
+    e.health = 100.0f;
+    return e;
+}
+
+constexpr float kDeg = 3.14159265f / 180.0f;
+
+gd::math::Vec3 at_angle(float degrees, float distance) {
+    return {std::sin(degrees * kDeg) * distance, 0.0f, std::cos(degrees * kDeg) * distance};
+}
+
+void test_targeting() {
+    using namespace gd::target;
+    const gd::math::Vec3 eye{0, 0, 0}, ahead{0, 0, 1};
+
+    CHECK(near_equal(angular_offset(eye, ahead, {0, 0, 5}), 0.0f));
+    CHECK(near_equal(angular_offset(eye, ahead, {5, 0, 0}), 90.0f * kDeg));
+    CHECK(near_equal(angular_offset(eye, ahead, {0, 0, -5}), 180.0f * kDeg, 1e-3f));
+    CHECK(near_equal(angular_offset(eye, ahead, {0, 0, 0}), 180.0f * kDeg, 1e-3f));  // no direction
+    CHECK(near_equal(angular_offset(eye, {0, 0, 7}, at_angle(10, 20)), 10.0f * kDeg, 1e-4f));  // forward need not be unit
+
+    Config config;  // 15 degree half angle, 150 m
+    // Smallest angle wins regardless of distance.
+    Selection s = select(frame_with({at(1, 1, at_angle(10, 20)), at(2, 2, at_angle(3, 90)), at(3, 1, at_angle(-6, 30))}),
+                         config);
+    CHECK(s.target && s.target->id == 2);
+    CHECK(s.candidates.size() == 3 && s.candidates[1].id == 3 && s.candidates[2].id == 1);
+    CHECK(near_equal(s.target->angle, 3.0f * kDeg, 1e-4f) && near_equal(s.target->distance, 90.0f, 1e-3f));
+
+    // Outside the cone, beyond range, and behind are excluded.
+    s = select(frame_with({at(1, 1, at_angle(16, 20)), at(2, 1, at_angle(1, 151)), at(3, 1, at_angle(180, 10))}), config);
+    CHECK(!s.target && s.candidates.empty());
+    s = select(frame_with({at(1, 1, at_angle(14.9f, 20)), at(2, 1, at_angle(1, 149))}), config);
+    CHECK(s.candidates.size() == 2);
+
+    // Equal angle: nearer wins. Equal angle and distance: lower id wins.
+    s = select(frame_with({at(5, 1, at_angle(4, 60)), at(4, 1, at_angle(4, 40))}), config);
+    CHECK(s.target && s.target->id == 4);
+    s = select(frame_with({at(9, 1, at_angle(4, 40)), at(7, 1, at_angle(-4, 40)), at(8, 1, at_angle(4, 40))}), config);
+    CHECK(s.target && s.target->id == 7);  // mirror angles are equal too
+
+    // Team filter.
+    config.team = 1;
+    s = select(frame_with({at(1, 2, at_angle(0, 20)), at(2, 1, at_angle(8, 20))}), config);
+    CHECK(s.target && s.target->id == 2 && s.candidates.size() == 1);
+    config.team = 0;
+
+    // A narrower cone, an empty frame, an entity at the camera.
+    config.half_angle = 2.0f * kDeg;
+    s = select(frame_with({at(1, 1, at_angle(3, 20))}), config);
+    CHECK(!s.target);
+    config = Config{};
+    CHECK(!select(frame_with({}), config).target);
+    CHECK(!select(frame_with({at(1, 1, {0, 0, 0})}), config).target);
+
+    // Determinism: same input, same output.
+    const auto frame = frame_with({at(3, 1, at_angle(5, 30)), at(1, 2, at_angle(-5, 30)), at(2, 1, at_angle(2, 80))});
+    const Selection a = select(frame, config), b = select(frame, config);
+    bool same = a.candidates.size() == b.candidates.size();
+    for (std::size_t i = 0; same && i < a.candidates.size(); ++i) same = a.candidates[i].id == b.candidates[i].id;
+    CHECK(same && a.target->id == 2);
+
+    // Smoothing factor.
+    CHECK(smoothing_alpha(8.0f, 0.0f) == 0.0f);
+    CHECK(smoothing_alpha(8.0f, -1.0f) == 0.0f);
+    CHECK(smoothing_alpha(0.0f, 1.0f) == 0.0f);
+    CHECK(smoothing_alpha(8.0f, 10.0f) > 0.9999f);
+    const float one = smoothing_alpha(8.0f, 0.1f);
+    const float half = smoothing_alpha(8.0f, 0.05f);
+    CHECK(near_equal(one, 1.0f - (1.0f - half) * (1.0f - half), 1e-6f));  // two half steps == one step
+
+    // Frame-rate independence: 1 s at 30, 60, and 144 Hz end at the same place.
+    const auto run = [](int hz) {
+        ReticleSmoother r;
+        for (int i = 0; i < hz; ++i) r.update(Vec2{0.5f, -0.25f}, 4.0f, 1.0f / static_cast<float>(hz));
+        return r.position();
+    };
+    const Vec2 p30 = run(30), p60 = run(60), p144 = run(144);
+    CHECK(near_equal(p30.x, p60.x, 1e-4f) && near_equal(p60.x, p144.x, 1e-4f));
+    CHECK(near_equal(p30.y, p144.y, 1e-4f));
+    CHECK(near_equal(p60.x, 0.5f * (1.0f - std::exp(-4.0f)), 1e-4f));  // analytic: 1 - e^(-lambda t)
+
+    // No target: returns to the centre. Trail is bounded and oldest first.
+    ReticleSmoother r;
+    for (int i = 0; i < 120; ++i) r.update(Vec2{0.8f, 0.8f}, 8.0f, 1.0f / 60.0f);
+    CHECK(r.position().x > 0.79f);
+    for (int i = 0; i < 240; ++i) r.update(std::nullopt, 8.0f, 1.0f / 60.0f);
+    CHECK(std::fabs(r.position().x) < 1e-3f && std::fabs(r.position().y) < 1e-3f);
+    const auto trail = r.trail();
+    CHECK(trail.size() == ReticleSmoother::kTrailLength);
+    CHECK(std::fabs(trail.back().x) <= std::fabs(trail.front().x));
+    r.reset();
+    CHECK(r.trail().empty() && r.position().x == 0.0f);
+
+    // to_ndc: centre, off-screen, behind.
+    const auto f = frame_with({});
+    const auto c = to_ndc({0, 0, 10}, f.view_projection);
+    CHECK(c && near_equal(c->x, 0.0f) && near_equal(c->y, 0.0f));
+    CHECK(!to_ndc({50, 0, 10}, f.view_projection));
+    CHECK(!to_ndc({0, 0, -10}, f.view_projection));
+}
+
 #if defined(_WIN32)
 bool handle_is_open(HANDLE handle) {
     DWORD flags = 0;
@@ -620,6 +744,7 @@ int main() {
     test_simulation();
     test_projection();
     test_interpolation();
+    test_targeting();
 #if defined(_WIN32)
     test_unique_handle();
 #endif

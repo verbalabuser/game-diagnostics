@@ -72,7 +72,7 @@ game-diagnostics/
     device.c                   # control device, SDDL, IOCTL dispatch
     gd_validate.c              # pure request checks, also unit-tested in user mode
   src/
-    common/                    # protocol validation, device client/status, then math/configuration
+    common/                    # protocol, device client, codec, simulation, projection, targeting
     sim/                       # deterministic entities and pipe publisher
     viewer/                    # IPC client, diagnostics, D2D drawing, controls
   tests/

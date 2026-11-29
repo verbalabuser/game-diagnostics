@@ -15,7 +15,9 @@ for connected, absent, access-denied, and stop-while-open cases. Phase 5 is
 complete: SimHost runs a deterministic 60 Hz simulation and publishes
 validated snapshots over a local named pipe; the viewer reconnects and shows
 link health. Phase 6 is complete: the interpolated Direct2D viewport with
-annotation boxes, labels, and health bars, checked at 100-200% scaling. See [PROGRESS.md](PROGRESS.md) for gates,
+annotation boxes, labels, and health bars, checked at 100-200% scaling.
+Phase 7 is complete: deterministic target selection in a field-of-view cone
+with a time-smoothed virtual reticle and an F5 debug layer. See [PROGRESS.md](PROGRESS.md) for gates,
 [ARCHITECTURE.md](ARCHITECTURE.md) for design,
 [docs/windows-build.md](docs/windows-build.md) for setup, and
 [docs/driver-testing.md](docs/driver-testing.md) for the VM procedure.

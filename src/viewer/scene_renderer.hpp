@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "scene_view.hpp"
+#include "targeting.hpp"
 
 namespace gd::viewer {
 
@@ -73,6 +74,76 @@ public:
         target->PopAxisAlignedClip();
         brush->SetColor(D2D1::ColorF(0.24f, 0.27f, 0.32f));
         target->DrawRectangle(clip, brush, 1.0f);
+    }
+
+    // Virtual reticle (always) and, with `debug`, the targeting layer: the
+    // FOV cone's screen circle, candidate vectors, the selected target, the
+    // angular error, and the reticle's recent path.
+    static void draw_targeting(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* label_format,
+                               const view::RenderFrame& frame, const view::Viewport& viewport,
+                               const target::Selection& selection, const target::ReticleSmoother& reticle,
+                               const target::Config& config, bool debug) {
+        const D2D1_RECT_F clip = D2D1::RectF(viewport.x, viewport.y, viewport.x + viewport.width,
+                                             viewport.y + viewport.height);
+        target->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const auto screen = [&](target::Vec2 ndc) {
+            const view::ScreenPoint p = view::ndc_to_screen(ndc.x, ndc.y, 0.0f, viewport);
+            return D2D1::Point2F(p.x, p.y);
+        };
+        const D2D1_POINT_2F centre = screen({0.0f, 0.0f});
+
+        if (debug) {
+            // A cone around the view axis projects to a circle about the centre:
+            // radius = tan(half_angle) * y_scale * height / 2.
+            const float radius = std::tan(config.half_angle) * frame.projection[5] * viewport.height * 0.5f;
+            brush->SetColor(D2D1::ColorF(0.98f, 0.85f, 0.30f, 0.55f));
+            target->DrawEllipse(D2D1::Ellipse(centre, radius, radius), brush, 1.0f);
+
+            for (const target::Candidate& c : selection.candidates) {
+                const auto ndc = target::to_ndc(c.aim_point, frame.view_projection);
+                if (!ndc) continue;
+                const bool chosen = selection.target && selection.target->id == c.id;
+                brush->SetColor(chosen ? D2D1::ColorF(0.98f, 0.85f, 0.30f, 0.95f)
+                                       : D2D1::ColorF(0.75f, 0.78f, 0.84f, 0.45f));
+                target->DrawLine(centre, screen(*ndc), brush, chosen ? 1.5f : 1.0f);
+            }
+
+            const std::vector<target::Vec2> trail = reticle.trail();
+            for (std::size_t i = 1; i < trail.size(); ++i) {
+                const float age = static_cast<float>(i) / static_cast<float>(trail.size());
+                brush->SetColor(D2D1::ColorF(0.40f, 0.95f, 0.85f, 0.15f + 0.6f * age));
+                target->DrawLine(screen(trail[i - 1]), screen(trail[i]), brush, 1.5f);
+            }
+
+            if (selection.target) {
+                const auto ndc = target::to_ndc(selection.target->aim_point, frame.view_projection);
+                if (ndc) {
+                    const D2D1_POINT_2F p = screen(*ndc);
+                    brush->SetColor(D2D1::ColorF(0.98f, 0.85f, 0.30f));
+                    target->DrawEllipse(D2D1::Ellipse(p, 14.0f, 14.0f), brush, 2.0f);
+                    char text[64];
+                    std::snprintf(text, sizeof(text), "%.1f deg  %.0f m",
+                                  static_cast<double>(selection.target->angle * 57.29578f),
+                                  static_cast<double>(selection.target->distance));
+                    const std::wstring label(text, text + std::char_traits<char>::length(text));
+                    target->DrawText(label.c_str(), static_cast<UINT32>(label.size()), label_format,
+                                     D2D1::RectF(p.x - 80.0f, p.y + 16.0f, p.x + 80.0f, p.y + 34.0f), brush);
+                }
+            }
+        }
+
+        // Reticle: ring with a cross, drawn at the smoothed position.
+        const D2D1_POINT_2F r = screen(reticle.position());
+        brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f));
+        target->DrawEllipse(D2D1::Ellipse(r, 9.0f, 9.0f), brush, 3.0f);
+        brush->SetColor(D2D1::ColorF(0.40f, 0.95f, 0.85f));
+        target->DrawEllipse(D2D1::Ellipse(r, 9.0f, 9.0f), brush, 1.5f);
+        target->DrawLine(D2D1::Point2F(r.x - 15.0f, r.y), D2D1::Point2F(r.x - 5.0f, r.y), brush, 1.5f);
+        target->DrawLine(D2D1::Point2F(r.x + 5.0f, r.y), D2D1::Point2F(r.x + 15.0f, r.y), brush, 1.5f);
+        target->DrawLine(D2D1::Point2F(r.x, r.y - 15.0f), D2D1::Point2F(r.x, r.y - 5.0f), brush, 1.5f);
+        target->DrawLine(D2D1::Point2F(r.x, r.y + 5.0f), D2D1::Point2F(r.x, r.y + 15.0f), brush, 1.5f);
+
+        target->PopAxisAlignedClip();
     }
 
 private:

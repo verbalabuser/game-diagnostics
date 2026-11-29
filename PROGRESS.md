@@ -10,7 +10,7 @@ Updated: 2026-11-29
 | 4. User-mode communication | RAII device client and diagnostics view | Connect, query, handle denial/absence, repeated open/close | Complete |
 | 5. Simulation and telemetry | Deterministic entities, camera, local pipe protocol | Headless snapshot, schema, and reconnect tests pass | Complete |
 | 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | Complete |
-| 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Pending |
+| 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Complete |
 | 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Pending |
 | 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Pending |
 

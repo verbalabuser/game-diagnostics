@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "gd_telemetry_protocol.h"
 #include "scene_view.hpp"
 #include "simulation.hpp"  // default arena size for the ground grid
+#include "targeting.hpp"
 #include "telemetry_monitor.hpp"
 
 namespace {
@@ -82,6 +84,10 @@ private:
     gd::UniqueHandle frame_timer_;
     bool animating_ = false;
     int panel_mode_ = 0;  // 0 full, 1 compact, 2 hidden (F6)
+    gd::target::Config target_config_;
+    gd::target::ReticleSmoother reticle_;
+    bool targeting_debug_ = false;  // F5
+    std::string target_line_ = "Target: none";
     double last_render_ms_ = 0.0;
     double frame_interval_ms_ = 0.0;  // smoothed time between presented frames
     std::chrono::steady_clock::time_point last_frame_{};
@@ -189,6 +195,7 @@ LRESULT ViewerApp::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         case VK_F2: view_options_.labels = !view_options_.labels; break;
         case VK_F3: view_options_.health = !view_options_.health; break;
         case VK_F4: view_options_.team = static_cast<std::uint16_t>((view_options_.team + 1) % 3); break;
+        case VK_F5: targeting_debug_ = !targeting_debug_; break;
         case VK_F6: panel_mode_ = (panel_mode_ + 1) % 3; break;  // full, compact, hidden
         case VK_F8: if (monitor_) monitor_->probe_now(); break;
         default: return DefWindowProcW(window_, message, wparam, lparam);
@@ -296,6 +303,8 @@ std::vector<std::wstring> ViewerApp::panel_lines() const {
                   view_options_.boxes ? "on" : "off", view_options_.labels ? "on" : "off",
                   view_options_.health ? "on" : "off", team);
     lines.push_back(widen(buffer));
+    std::snprintf(buffer, sizeof(buffer), "%s  (F5 debug %s)", target_line_.c_str(), targeting_debug_ ? "on" : "off");
+    lines.push_back(widen(buffer));
     const double fps = frame_interval_ms_ > 0.0 ? 1000.0 / frame_interval_ms_ : 0.0;
     std::snprintf(buffer, sizeof(buffer), "Render: %.2f ms per frame, %.0f fps", last_render_ms_, fps);
     lines.push_back(widen(buffer));
@@ -326,6 +335,33 @@ void ViewerApp::render() {
         const gd::view::Viewport viewport = gd::view::letterbox(size.width, size.height, frame.aspect);
         gd::viewer::SceneRenderer::draw(target_.Get(), brush_.Get(), label_format_.Get(), frame, viewport,
                                         view_options_, gd::sim::Config{}.arena_half_extent);
+
+        // Targeting on the interpolated frame; follows the F4 team filter.
+        // Time-based smoothing uses the real time since the previous frame.
+        target_config_.team = view_options_.team;
+        const gd::target::Selection selection = gd::target::select(frame, target_config_);
+        std::optional<gd::target::Vec2> goal;
+        if (selection.target) goal = gd::target::to_ndc(selection.target->aim_point, frame.view_projection);
+        const float dt = last_frame_ == std::chrono::steady_clock::time_point{}
+                             ? 0.0f
+                             : std::clamp(std::chrono::duration<float>(start - last_frame_).count(), 0.0f, 0.1f);
+        reticle_.update(goal, target_config_.smoothing_lambda, dt);
+        gd::viewer::SceneRenderer::draw_targeting(target_.Get(), brush_.Get(), label_format_.Get(), frame, viewport,
+                                                  selection, reticle_, target_config_, targeting_debug_);
+
+        target_line_ = "Target: none";
+        if (selection.target) {
+            for (const gd::view::RenderEntity& e : frame.entities) {
+                if (e.id != selection.target->id) continue;
+                char text[128];
+                std::snprintf(text, sizeof(text), "Target: %s  %.1f deg  %.0f m  (%zu in %.0f deg cone)",
+                              e.name.c_str(), static_cast<double>(selection.target->angle * 57.29578f),
+                              static_cast<double>(selection.target->distance), selection.candidates.size(),
+                              static_cast<double>(target_config_.half_angle * 57.29578f));
+                target_line_ = text;
+                break;
+            }
+        }
 
         if (since_latest > 0.5) {
             wchar_t stale[96];
