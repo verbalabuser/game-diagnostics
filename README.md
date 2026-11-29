@@ -17,7 +17,9 @@ validated snapshots over a local named pipe; the viewer reconnects and shows
 link health. Phase 6 is complete: the interpolated Direct2D viewport with
 annotation boxes, labels, and health bars, checked at 100-200% scaling.
 Phase 7 is complete: deterministic target selection in a field-of-view cone
-with a time-smoothed virtual reticle and an F5 debug layer. See [PROGRESS.md](PROGRESS.md) for gates,
+with a time-smoothed virtual reticle and an F5 debug layer. Phase 8 is
+complete: 60 fps at 1920x1080 with 256 entities over a 10-minute soak, with
+no leaks (see [docs/performance.md](docs/performance.md)). See [PROGRESS.md](PROGRESS.md) for gates,
 [ARCHITECTURE.md](ARCHITECTURE.md) for design,
 [docs/windows-build.md](docs/windows-build.md) for setup, and
 [docs/driver-testing.md](docs/driver-testing.md) for the VM procedure.

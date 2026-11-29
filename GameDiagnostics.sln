@@ -16,6 +16,8 @@ Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "DriverSmoke", "tests\driver
 EndProject
 Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "TelemetryTests", "tests\telemetry_tests\TelemetryTests.vcxproj", "{4F970F22-B1DD-4FD4-8EAB-459B038E8007}"
 EndProject
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "TelemetryBench", "tests\telemetry_bench\TelemetryBench.vcxproj", "{4F970F22-B1DD-4FD4-8EAB-459B038E8008}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -50,6 +52,10 @@ Global
 		{4F970F22-B1DD-4FD4-8EAB-459B038E8007}.Debug|x64.Build.0 = Debug|x64
 		{4F970F22-B1DD-4FD4-8EAB-459B038E8007}.Release|x64.ActiveCfg = Release|x64
 		{4F970F22-B1DD-4FD4-8EAB-459B038E8007}.Release|x64.Build.0 = Release|x64
+		{4F970F22-B1DD-4FD4-8EAB-459B038E8008}.Debug|x64.ActiveCfg = Debug|x64
+		{4F970F22-B1DD-4FD4-8EAB-459B038E8008}.Debug|x64.Build.0 = Debug|x64
+		{4F970F22-B1DD-4FD4-8EAB-459B038E8008}.Release|x64.ActiveCfg = Release|x64
+		{4F970F22-B1DD-4FD4-8EAB-459B038E8008}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

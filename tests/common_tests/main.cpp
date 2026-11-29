@@ -23,6 +23,7 @@
 #include "gd_validate.h"
 #include "protocol.hpp"
 #include "scene_view.hpp"
+#include "perf_stats.hpp"
 #include "sim_math.hpp"
 #include "simulation.hpp"
 #include "targeting.hpp"
@@ -692,6 +693,42 @@ void test_targeting() {
     CHECK(!to_ndc({0, 0, -10}, f.view_projection));
 }
 
+// ------------------------------------------------------------ Phase 8
+
+void test_perf_stats() {
+    using gd::perf::LatencyHistogram;
+    using gd::perf::percentile;
+
+    std::vector<double> empty;
+    CHECK(percentile(empty, 50) == 0.0);
+    std::vector<double> one{7.0};
+    CHECK(percentile(one, 0) == 7.0 && percentile(one, 99) == 7.0);
+
+    // Nearest rank on 1..100: p50 -> 50, p95 -> 95, p99 -> 99, p100 -> 100, p0 -> 1.
+    std::vector<double> v;
+    for (int i = 100; i >= 1; --i) v.push_back(static_cast<double>(i));  // unsorted input
+    CHECK(percentile(v, 50) == 50.0);
+    CHECK(percentile(v, 95) == 95.0);
+    CHECK(percentile(v, 99) == 99.0);
+    CHECK(percentile(v, 100) == 100.0);
+    CHECK(percentile(v, 0) == 1.0);
+    CHECK(percentile(v, 150) == 100.0);  // clamped
+    std::vector<double> four{4.0, 1.0, 3.0, 2.0};
+    CHECK(percentile(four, 50) == 2.0 && percentile(four, 75) == 3.0 && percentile(four, 76) == 4.0);
+
+    LatencyHistogram h;
+    CHECK(h.total() == 0 && h.mean() == 0.0 && h.fraction_below(1.0) == 1.0);
+    for (double ms : {0.1, 0.4, 0.7, 1.5, 3.0, 40.0}) h.add(ms);
+    CHECK(h.total() == 6);
+    CHECK(h.count(0) == 2 && h.count(1) == 1 && h.count(2) == 1 && h.count(3) == 1 && h.count(7) == 1);
+    CHECK(h.max() == 40.0);
+    CHECK(near_equal(static_cast<float>(h.mean()), 45.7f / 6.0f, 1e-4f));
+    CHECK(near_equal(static_cast<float>(h.fraction_below(1.0)), 0.5f));
+    CHECK(near_equal(static_cast<float>(h.fraction_below(32.0)), 5.0f / 6.0f));
+    h.add(0.5);  // boundary goes to the next bucket (upper bounds are exclusive)
+    CHECK(h.count(1) == 2);
+}
+
 #if defined(_WIN32)
 bool handle_is_open(HANDLE handle) {
     DWORD flags = 0;
@@ -745,6 +782,7 @@ int main() {
     test_projection();
     test_interpolation();
     test_targeting();
+    test_perf_stats();
 #if defined(_WIN32)
     test_unique_handle();
 #endif

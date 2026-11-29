@@ -5,7 +5,10 @@
 // F8 re-probe the driver.
 
 #include "driver_monitor.hpp"
+#include "frame_stats.hpp"
 #include "scene_renderer.hpp"
+
+#include <shellapi.h>
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -53,9 +56,42 @@ D2D1_COLOR_F state_color(DriverState state) {
     return D2D1::ColorF(0.40f, 0.43f, 0.48f);
 }
 
+// Command line (profiling and automation):
+//   --stats PATH       write one CSV row per second (see frame_stats.hpp)
+//   --exit-after SECS  close cleanly after this many seconds
+//   --fullscreen       borderless window covering the primary monitor
+struct LaunchOptions {
+    std::wstring stats_path;
+    double exit_after_s = 0.0;
+    bool fullscreen = false;
+};
+
+bool parse_launch_options(LaunchOptions& options) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr) return false;
+    bool ok = true;
+    for (int i = 1; i < argc && ok; ++i) {
+        const std::wstring arg = argv[i];
+        if (arg == L"--stats" && i + 1 < argc) {
+            options.stats_path = argv[++i];
+        } else if (arg == L"--exit-after" && i + 1 < argc) {
+            wchar_t* end = nullptr;
+            options.exit_after_s = std::wcstod(argv[++i], &end);
+            ok = end != nullptr && *end == L'\0' && options.exit_after_s > 0.0 && options.exit_after_s <= 86400.0;
+        } else if (arg == L"--fullscreen") {
+            options.fullscreen = true;
+        } else {
+            ok = false;
+        }
+    }
+    LocalFree(argv);
+    return ok;
+}
+
 class ViewerApp {
 public:
-    bool initialize(HINSTANCE instance, int show_command);
+    bool initialize(HINSTANCE instance, int show_command, const LaunchOptions& options);
     [[nodiscard]] HANDLE frame_timer() const noexcept { return frame_timer_.get(); }
     void on_frame_timer() { InvalidateRect(window_, nullptr, FALSE); }
 
@@ -91,9 +127,16 @@ private:
     double last_render_ms_ = 0.0;
     double frame_interval_ms_ = 0.0;  // smoothed time between presented frames
     std::chrono::steady_clock::time_point last_frame_{};
+    std::chrono::steady_clock::time_point next_frame_{};  // fixed-cadence frame deadline
+    gd::viewer::FrameStats stats_;
+    double exit_after_s_ = 0.0;
+    std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 
-bool ViewerApp::initialize(HINSTANCE instance, int show_command) {
+bool ViewerApp::initialize(HINSTANCE instance, int show_command, const LaunchOptions& options) {
+    if (!options.stats_path.empty() && !stats_.open(options.stats_path)) return false;
+    exit_after_s_ = options.exit_after_s;
+
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (timer == nullptr) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     if (timer == nullptr) return false;
@@ -149,9 +192,15 @@ bool ViewerApp::initialize(HINSTANCE instance, int show_command) {
     RECT bounds{0, 0, std::max(client_width, 320), std::max(client_height, 240)};
     AdjustWindowRectExForDpi(&bounds, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
 
-    window_ = CreateWindowExW(0, kWindowClass, L"Game Diagnostics Lab - Viewer", WS_OVERLAPPEDWINDOW,
-                              CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                              nullptr, nullptr, instance, this);
+    if (options.fullscreen) {
+        const RECT& m = monitor.rcMonitor;
+        window_ = CreateWindowExW(0, kWindowClass, L"Game Diagnostics Lab - Viewer", WS_POPUP, m.left, m.top,
+                                  m.right - m.left, m.bottom - m.top, nullptr, nullptr, instance, this);
+    } else {
+        window_ = CreateWindowExW(0, kWindowClass, L"Game Diagnostics Lab - Viewer", WS_OVERLAPPEDWINDOW,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left,
+                                  bounds.bottom - bounds.top, nullptr, nullptr, instance, this);
+    }
     if (window_ == nullptr) return false;
 
     ShowWindow(window_, show_command);
@@ -186,7 +235,18 @@ LRESULT ViewerApp::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
 
     case kDriverUpdatedMessage:
     case WM_TIMER:
+        if (exit_after_s_ > 0.0 &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count() >= exit_after_s_) {
+            DestroyWindow(window_);  // same clean path as closing the window
+            return 0;
+        }
         if (!animating_) InvalidateRect(window_, nullptr, FALSE);  // the frame timer drives redraws while animating
+        return 0;
+
+    case WM_KEYUP:
+        if (wparam == VK_ESCAPE && exit_after_s_ == 0.0 && (GetWindowLongW(window_, GWL_STYLE) & WS_POPUP)) {
+            DestroyWindow(window_);  // Esc leaves borderless fullscreen
+        }
         return 0;
 
     case WM_KEYDOWN:
@@ -410,11 +470,16 @@ void ViewerApp::render() {
 
     const auto end = std::chrono::steady_clock::now();
     last_render_ms_ = std::chrono::duration<double, std::milli>(end - start).count();
+    double interval = 0.0;
     if (last_frame_ != std::chrono::steady_clock::time_point{}) {
-        const double interval = std::chrono::duration<double, std::milli>(end - last_frame_).count();
+        interval = std::chrono::duration<double, std::milli>(end - last_frame_).count();
         frame_interval_ms_ = frame_interval_ms_ == 0.0 ? interval : frame_interval_ms_ * 0.9 + interval * 0.1;
     }
     last_frame_ = end;
+    if (stats_.active()) {
+        stats_.add_frame(last_render_ms_, interval);
+        stats_.maybe_flush(link, pair.latest ? pair.latest->entities.size() : 0);
+    }
 
     // Animate while telemetry flows, one frame per display refresh: the HWND
     // render target does not block on vertical blank under DWM, so the next
@@ -422,8 +487,15 @@ void ViewerApp::render() {
     // waits on. Otherwise the 250 ms clock timer and update messages suffice.
     animating_ = link.state == gd::telemetry::LinkState::connected && !IsIconic(window_);
     if (animating_) {
-        const auto next = start + frame_period();
-        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(next - std::chrono::steady_clock::now());
+        // Fixed cadence: advance the deadline by one period instead of
+        // scheduling from this frame's start, so timer overshoot does not
+        // accumulate (measured 58.7 fps on a 60 Hz display before this).
+        // Resynchronise after a stall of more than one period.
+        const auto period = frame_period();
+        const auto now = std::chrono::steady_clock::now();
+        next_frame_ = next_frame_ + period;
+        if (next_frame_ < now || next_frame_ > now + 2 * period) next_frame_ = now + period;
+        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(next_frame_ - now);
         LARGE_INTEGER due{};
         due.QuadPart = -std::max<long long>(1, wait.count() / 100);
         SetWaitableTimer(frame_timer_.get(), &due, 0, nullptr, nullptr, FALSE);
@@ -445,8 +517,15 @@ std::chrono::steady_clock::duration ViewerApp::frame_period() const {
 int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int show_command) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+    LaunchOptions options;
+    if (!parse_launch_options(options)) {
+        MessageBoxW(nullptr, L"Usage: Viewer [--stats PATH] [--exit-after SECONDS] [--fullscreen]",
+                    L"Game Diagnostics Lab", MB_ICONERROR | MB_OK);
+        return 64;
+    }
+
     ViewerApp app;
-    if (!app.initialize(instance, show_command)) {
+    if (!app.initialize(instance, show_command, options)) {
         MessageBoxW(nullptr, L"The viewer could not initialize Direct2D or create its window.",
                     L"Game Diagnostics Lab", MB_ICONERROR | MB_OK);
         return 1;

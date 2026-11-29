@@ -11,7 +11,7 @@ Updated: 2026-11-29
 | 5. Simulation and telemetry | Deterministic entities, camera, local pipe protocol | Headless snapshot, schema, and reconnect tests pass | Complete |
 | 6. Visualization | Dedicated D2D viewport and ESP-style annotations | Projection/clip tests and visual checks at multiple DPI settings | Complete |
 | 7. Targeting mathematics | Selection, FOV, smoothing, debug drawing | Deterministic math and behavior tests pass | Complete |
-| 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Pending |
+| 8. Performance | Profiling and measured optimization | 60 fps target at 1080p/256 entities or documented limit | Complete |
 | 9. Testing and documentation | VM stress, Verifier, WinDbg guide, setup docs | Clean test run, reproducible setup, known limitations recorded | Pending |
 
 ## Phase 1 decisions
@@ -267,8 +267,44 @@ E_ACCESSDENIED on this build even when elevated).
   about 10% of one core; target switches observed with the reticle easing
   between targets; viewer exits with code 0.
 
+## Phase 8 work and evidence
+
+Host: Intel Core i9-14900K, 32 GB, Windows 11 26H2 build 26300, 1920x1080
+at 60 Hz, 125% scaling, Release build. Method and tools: `docs/performance.md`.
+
+- [x] Instruments: `Viewer --stats/--fullscreen/--exit-after` (per-second
+  CSV of frame/render percentiles, handles, GDI/USER objects, memory,
+  telemetry); SimHost tick-lateness and send-time histograms;
+  `TelemetryBench`; `scripts/perf-run.ps1`; `perf_stats` (percentile,
+  histogram) with 17 unit checks.
+- [x] Micro/transport benchmarks (`TelemetryBench`): simulation step 2.27 us
+  per tick and snapshot build 2.28 us at 256 entities; encode 3.0 us and
+  decode+validate 9.8 us for the 22 736-byte snapshot; pipe delivery
+  p50/p99/max 44-47/106-108/121-130 us at 30 and 60 msg/s; unpaced
+  68 000 messages/s (1.5 GB/s).
+- [x] Measured defect and fix: frames were scheduled one period after each
+  frame's start, so timer overshoot accumulated and the viewer ran at
+  58.7 fps on a 60 Hz display (worst interval 21.0 ms). Scheduling on a
+  fixed cadence of deadlines gives 60.0 fps (worst 17.6 ms in 30 s).
+- [x] 10-minute soak, 1920x1080 fullscreen, 256 entities, 30 snapshots/s:
+  - fps avg 60.0, minimum second 59.9; render p50 2.70 ms, p95 2.85 ms
+    (worst second 3.20 ms), worst single frame 6.0 ms; frame interval p95
+    17.1 ms, worst 19.9 ms.
+  - Telemetry 17 985 snapshots, 0 dropped, 0 malformed; age at render avg
+    18.4 ms, worst 27.3 ms.
+  - Viewer handles 379-387 (no drift), GDI 8, USER 18-19. Private bytes
+    rose once from 67.7 to 68.9 MB between minutes 1 and 2 (glyph and
+    layout caches as new label strings appear) and were flat afterwards
+    (-17 KB/min over the last 5 minutes): no leak.
+  - SimHost: 36 900 ticks, 0 skipped; tick lateness mean 0.31 ms, max
+    1.40 ms (99.7% under 1 ms); send time mean 13 us, max 147 us; handles
+    80-82, private bytes ~1 MB flat; 1.67 CPU seconds in 10 minutes.
+  - Both processes exited with code 0.
+- [x] Result: the 60 fps at 1080p / 256 entities target is met with about
+  83% of the frame budget unused; no further optimization is justified by
+  these measurements.
+
 ## Immediate next work
 
-Begin Phase 8: profile frame time, telemetry latency, CPU, and handle counts
-at 1080p with 256 entities; optimize only what measurements show, or record
-the limit.
+Phase 9: Driver Verifier stress run of the final driver in the VM, a WinDbg
+guide, VM setup documentation consolidation, and a known-limitations list.

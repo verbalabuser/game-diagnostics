@@ -79,6 +79,7 @@ game-diagnostics/
     common_tests/              # projections, FOV, protocol, config, driver validation
     driver_smoke/              # VM-only IOCTL positive/negative/access tests
     telemetry_tests/           # headless SimHost/pipe integration tests
+    telemetry_bench/           # Phase 8 codec, simulation, and pipe benchmarks
     integration/               # simulator-to-viewer and driver smoke scripts
   docs/
     windows-build.md

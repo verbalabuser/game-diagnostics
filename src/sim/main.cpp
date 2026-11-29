@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "device_client.hpp"  // UniqueHandle
+#include "perf_stats.hpp"
 #include "simulation.hpp"
 #include "telemetry_codec.hpp"
 #include "telemetry_pipe.hpp"
@@ -137,7 +138,20 @@ struct Counters {
     std::atomic<std::uint64_t> skipped_ticks{0};
     std::atomic<std::uint64_t> sent{0};
     std::atomic<std::uint64_t> clients{0};
+    // Each written by one thread and read only after both threads joined.
+    gd::perf::LatencyHistogram tick_lateness;  // wake time minus tick deadline
+    gd::perf::LatencyHistogram send_time;      // time inside PipeServer::send
 };
+
+void print_histogram(const char* name, const gd::perf::LatencyHistogram& h) {
+    std::printf("  %-13s n=%llu mean=%.3f ms max=%.3f ms |", name, static_cast<unsigned long long>(h.total()),
+                h.mean(), h.max());
+    const char* labels[gd::perf::LatencyHistogram::kBuckets] = {"<0.5", "<1", "<2", "<4", "<8", "<16", "<32", ">=32"};
+    for (std::size_t i = 0; i < gd::perf::LatencyHistogram::kBuckets; ++i) {
+        std::printf(" %s:%llu", labels[i], static_cast<unsigned long long>(h.count(i)));
+    }
+    std::printf("\n");
+}
 
 void simulation_thread(const Options& options, SnapshotSlot& slot, Counters& counters) {
     gd::sim::Simulation sim(options.sim);
@@ -148,7 +162,12 @@ void simulation_thread(const Options& options, SnapshotSlot& slot, Counters& cou
 
     slot.publish(std::make_shared<const gd::telemetry::Snapshot>(sim.snapshot(0)));
     while (wait_until(static_cast<HANDLE>(timer.get()), start + tick * static_cast<long long>(scheduled + 1))) {
-        const auto due = static_cast<std::uint64_t>((Clock::now() - start) / tick);
+        const auto woke = Clock::now();
+        const auto deadline = start + tick * static_cast<long long>(scheduled + 1);
+        if (woke >= deadline) {
+            counters.tick_lateness.add(std::chrono::duration<double, std::milli>(woke - deadline).count());
+        }
+        const auto due = static_cast<std::uint64_t>((woke - start) / tick);
         if (due <= scheduled) continue;  // woke marginally early; wait again
         // Catch up at most 5 ticks per wake; beyond that, skip and count.
         const std::uint64_t behind = due - scheduled;
@@ -189,7 +208,9 @@ void publisher_thread(const Options& options, gd::telemetry::PipeServer& server,
             gd::telemetry::Snapshot snapshot = *latest;
             snapshot.sequence = ++sequence;
             gd::telemetry::encode_snapshot(snapshot, message);
+            const auto send_start = Clock::now();
             const auto sent = server.send(message, g_stop, 1000);
+            counters.send_time.add(std::chrono::duration<double, std::milli>(Clock::now() - send_start).count());
             if (sent.status != gd::telemetry::IoStatus::ok) {
                 if (sent.status != gd::telemetry::IoStatus::stopped) {
                     log("viewer disconnected (%s) after %llu snapshots", gd::telemetry::to_string(sent.status),
@@ -255,6 +276,9 @@ int wmain(int argc, wchar_t** argv) {
         static_cast<unsigned long long>(counters.ticks.load()),
         static_cast<unsigned long long>(counters.skipped_ticks.load()),
         static_cast<unsigned long long>(counters.sent.load()), static_cast<unsigned long long>(counters.clients.load()));
+    print_histogram("tick lateness", counters.tick_lateness);
+    print_histogram("send time", counters.send_time);
+    std::fflush(stdout);
     g_stop = nullptr;
     return 0;
 }
